@@ -71,6 +71,49 @@ def test_startup_settings_read_and_save_on_device(tmp_path, monkeypatch):
         device._startup.assert_called_with('stop-uvc')
 
 
+def test_uvc_phase_profile_can_be_saved_and_started_separately(tmp_path):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        path = '/api/startup/uvc/phase-lock'
+        assert client.post(path).status_code == 400
+        device = client.app.state.console.device
+        device.info = {'connected': True}
+        current = dict(program='uvc', uvc_profile='400p50-lock', vio_output='pose', uvc_state='active')
+        device.startup_settings_save = MagicMock(return_value=current)
+        device.uvc_phase_status = MagicMock(return_value=dict(live_profile='400p40', phase_status='idle'))
+        device.uvc_phase_start = MagicMock(return_value=dict(live_profile='400p50-lock', phase_status='locked'))
+        device.vio_status = MagicMock(return_value={'state': 'running'})
+        options = dict(program='uvc', uvc_profile='400p50-lock', vio_output='pose')
+        assert client.post('/api/startup/settings', json=options).json() == current
+        device.startup_settings_save.assert_called_once_with('uvc', '400p50-lock', 'pose')
+        assert client.get(path).json() == {'live_profile': '400p40', 'phase_status': 'idle'}
+        assert client.post(path).status_code == 400
+        device.uvc_phase_start.assert_not_called()
+        device.vio_status.return_value = {'state': 'stopped'}
+        assert client.post(path).json() == {'live_profile': '400p50-lock', 'phase_status': 'locked'}
+        device.uvc_phase_start.assert_called_once_with()
+
+
+def test_auto_exposure_profile_save_start_and_busy_guards(tmp_path):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        device = client.app.state.console.device
+        path = '/api/startup/uvc/auto-exposure'
+        assert client.post(path).status_code == 400
+        device.info = {'connected': True}
+        current = dict(program='uvc', uvc_profile='400p50-ae', vio_output='pose', uvc_state='active')
+        device.startup_settings_save = MagicMock(return_value=current)
+        device.uvc_auto_start = MagicMock(return_value=dict(live_profile='400p50-ae', phase_status='idle'))
+        device.vio_status = MagicMock(return_value={'state': 'running'})
+        assert client.post('/api/startup/settings', json=dict(program='uvc', uvc_profile='400p50-ae', vio_output='pose')).json() == current
+        assert client.post(path).status_code == 400
+        device.uvc_auto_start.assert_not_called()
+        device.vio_status.return_value = {'state': 'stopped'}
+        client.app.state.console.recorder = {'state': 'preview'}
+        assert client.post(path).status_code == 400
+        client.app.state.console.recorder = None
+        assert client.post(path).json()['live_profile'] == '400p50-ae'
+        device.uvc_auto_start.assert_called_once_with()
+
+
 def test_import_is_readonly_persists_and_rejects_incomplete(tmp_path):
     source = tmp_path / 'capture'
     capture(source)

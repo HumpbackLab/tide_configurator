@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import "./style.css";
 import { TargetBoard, type TargetSpec } from "./TargetBoard";
+import { LightMeter } from "./LightMeter";
 const VioTrajectory = React.lazy(async () => ({
   default: (await import("./VioTrajectory")).VioTrajectory,
 }));
@@ -114,6 +115,7 @@ type Snapshot = {
   ros?: { connected: boolean; error: string };
   error: string;
   captures: Capture[];
+  light_meter?: { state: string; stage: string };
   jobs: Job[];
   transfers: Record<
     string,
@@ -124,15 +126,41 @@ type Board = { id: string; model: string; default_host: string };
 const startupProfiles = {
   "800p60": "1280×800 @60 fps",
   "400p40": "640×400 @40 fps",
+  "400p50-ae": "640×400 @50 fps（100HZ灯光防频闪）",
   "480p180": "640×480 @180 fps",
   "400p210": "640×400 @210 fps",
 };
 type StartupOptions = {
   program: "uvc" | "vio" | "none";
-  uvc_profile: keyof typeof startupProfiles;
+  uvc_profile: keyof typeof startupProfiles | "400p50-ae-lock";
   vio_output: "pose" | "pose_images";
 };
 type StartupStatus = StartupOptions & { uvc_state: "stopped" | "switching" | "active" };
+type UvcPhaseStatus = {
+  live_profile: string;
+  phase_status: "idle" | "measuring" | "locked" | "fallback" | "failed";
+};
+const uvcStatusPath = "/startup/uvc/phase-lock";
+
+function uvcProfileMessage(status: UvcPhaseStatus | null) {
+  if (!status) return "";
+  if (status.live_profile === "400p50-ae-lock" && status.phase_status === "locked") return "锁相＋自动曝光已运行。";
+  if (status.live_profile === "400p50-ae" && status.phase_status === "fallback") return "锁相未启动，当前使用普通自动曝光。";
+  if (status.live_profile === "400p50-ae" && status.phase_status !== "measuring")
+    return "50 fps 自动曝光已运行，曝光与增益随亮度调整，启用 50 Hz 自动防频闪。";
+  const current = status.live_profile
+    ? startupProfiles[status.live_profile as keyof typeof startupProfiles] ?? status.live_profile
+    : "";
+  switch (status.phase_status) {
+    case "measuring": return "正在启动 50 fps 自动曝光，USB 可能短暂重连。";
+    case "locked":
+      return status.live_profile === "400p50-lock" ? "50 fps 短曝光锁相已启动（约 0.49 ms）。" : "";
+    case "fallback":
+      return current ? `自动曝光启动失败，当前档位为 ${current}。` : "自动曝光启动失败，当前 UVC 已停止。";
+    case "failed": return "自动曝光启动失败，请查看设备 UVC 日志。";
+    default: return current ? `当前运行档位为 ${current}。` : "";
+  }
+}
 const empty: Snapshot = {
   device: { connected: false },
   error: "",
@@ -221,14 +249,22 @@ function StereoView({ url, frame }: { url?: string; frame?: Snapshot["frame"] })
   );
 }
 
-function StartupPanel({ connected }: { connected: boolean }) {
+function StartupPanel({ connected, blocked = false, onBusy, children }:
+  { children: React.ReactNode; connected: boolean; blocked?: boolean; onBusy: (value: boolean) => void }) {
   const [saved, setSaved] = useState<StartupStatus | null>(null);
   const [draft, setDraft] = useState<StartupOptions | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [phase, setPhase] = useState<UvcPhaseStatus | null>(null);
+  const wantsAuto = draft?.program === "uvc" && ["400p50-ae", "400p50-ae-lock"].includes(draft.uvc_profile);
+  const lockEnabled = draft?.uvc_profile === "400p50-ae-lock";
+  const savedAuto = saved?.program === "uvc" && ["400p50-ae", "400p50-ae-lock"].includes(saved.uvc_profile);
+  const disabled = pending || blocked;
+  useEffect(() => { onBusy(pending); return () => onBusy(false); }, [pending, onBusy]);
+
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || disabled) return;
     let active = true;
     async function refresh() {
       try {
@@ -236,7 +272,6 @@ function StartupPanel({ connected }: { connected: boolean }) {
         if (!active) return;
         setSaved(data);
         setDraft((current) => current ?? data);
-        setError("");
       } catch (error) {
         if (active) setError(String(error instanceof Error ? error.message : error));
       }
@@ -244,7 +279,23 @@ function StartupPanel({ connected }: { connected: boolean }) {
     refresh();
     const timer = setInterval(refresh, 3000);
     return () => { active = false; clearInterval(timer); };
-  }, [connected]);
+  }, [connected, disabled]);
+
+  useEffect(() => {
+    if (!connected || disabled || (!wantsAuto && !savedAuto)) return;
+    let active = true;
+    async function refresh() {
+      try {
+        const data: UvcPhaseStatus = await api(uvcStatusPath, undefined, "GET");
+        if (active) setPhase(data);
+      } catch {
+        // The board can be briefly offline during USB re-enumeration.
+      }
+    }
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, [connected, disabled, wantsAuto, savedAuto]);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -265,12 +316,28 @@ function StartupPanel({ connected }: { connected: boolean }) {
     }
   }
 
+  async function startAutoExposure() {
+    setPending(true);
+    setMessage("");
+    setError("");
+    setPhase({ live_profile: "", phase_status: "measuring" });
+    try {
+      setPhase(await api("/startup/uvc/auto-exposure" + (lockEnabled ? "?phase_lock=true" : "")));
+    } catch (error) {
+      setPhase(null);
+      setError(String(error instanceof Error ? error.message : error));
+    } finally {
+      setPending(false);
+    }
+  }
+
   async function stopUvc() {
     setPending(true);
     setMessage("");
     try {
       await api("/startup/uvc/stop");
       setSaved((current) => current && { ...current, uvc_state: "switching" });
+      setPhase(null);
       setMessage("正在停止 UVC，USB 网络可能短暂断开。");
       setError("");
     } catch (error) {
@@ -290,7 +357,7 @@ function StartupPanel({ connected }: { connected: boolean }) {
           {connected && draft && <>
             <label className="field">
               <span>启动程序</span>
-              <select value={draft.program} disabled={pending} onChange={(event) =>
+              <select value={draft.program} disabled={disabled} onChange={(event) =>
                 setDraft({ ...draft, program: event.target.value as StartupOptions["program"] })}>
                 <option value="uvc">UVC</option>
                 <option value="vio">VIO</option>
@@ -299,15 +366,25 @@ function StartupPanel({ connected }: { connected: boolean }) {
             </label>
             {draft.program === "uvc" && <label className="field">
               <span>UVC 档位（单目）</span>
-              <select value={draft.uvc_profile} disabled={pending} onChange={(event) =>
+              <select value={lockEnabled ? "400p50-ae" : draft.uvc_profile} disabled={disabled} onChange={(event) =>
                 setDraft({ ...draft, uvc_profile: event.target.value as StartupOptions["uvc_profile"] })}>
                 {Object.entries(startupProfiles).map(([key, label]) =>
                   <option key={key} value={key}>{label}</option>)}
               </select>
             </label>}
+            {wantsAuto && <label><input type="checkbox" checked={lockEnabled} disabled={disabled}
+              onChange={(event) => setDraft({ ...draft, uvc_profile: event.target.checked ? "400p50-ae-lock" : "400p50-ae" })} /> 启用灯光锁相</label>}
+            {wantsAuto && <details className="meter-fold">
+              <summary>灯光测量与曝光仿真（可选）
+                <span className="field-hint" style={{ display: "block", fontWeight: 400 }}>
+                  启动此档位无需手动测光。展开可查看灯光频率、亮度曲线，并模拟不同曝光设置的效果。
+                </span>
+              </summary>
+              {children}
+            </details>}
             {draft.program === "vio" && <label className="field">
               <span>VIO 输出</span>
-              <select value={draft.vio_output} disabled={pending} onChange={(event) =>
+              <select value={draft.vio_output} disabled={disabled} onChange={(event) =>
                 setDraft({ ...draft, vio_output: event.target.value as StartupOptions["vio_output"] })}>
                 <option value="pose">只发位姿</option>
                 <option value="pose_images">位姿 + 左右目原图（JPEG）</option>
@@ -316,10 +393,15 @@ function StartupPanel({ connected }: { connected: boolean }) {
           </>}
           {error && <p className="field-hint inline-error" role="alert">{error}</p>}
           {message && <p className="field-hint" role="status">{message}</p>}
+          {wantsAuto && <p className="field-hint" role="status">{uvcProfileMessage(phase)}</p>}
         </div>
         {connected && draft && <div className="vio-panel-footer">
-          <button type="submit" className="button primary" disabled={pending}>保存开机设置</button>
-          {saved?.uvc_state === "active" && <button type="button" className="button light" disabled={pending} onClick={stopUvc}>
+          <button type="submit" className="button primary" disabled={disabled}>保存开机设置</button>
+          {wantsAuto && <button type="button" className="button light"
+            disabled={disabled || saved?.uvc_state === "switching"} onClick={startAutoExposure}>
+            立即启动 50 fps {lockEnabled ? "锁相＋自动曝光" : "自动曝光"}
+          </button>}
+          {saved?.uvc_state === "active" && <button type="button" className="button light" disabled={disabled} onClick={stopUvc}>
             <Square size={15} />停止当前 UVC
           </button>}
         </div>}
@@ -327,6 +409,7 @@ function StartupPanel({ connected }: { connected: boolean }) {
     </section>
   );
 }
+
 
 function App() {
   const [state, setState] = useState<Snapshot>(empty);
@@ -345,6 +428,7 @@ function App() {
   const [vioImages, setVioImages] = useState(true);
   const vioPackageInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState("");
+  const [startupBusy, setStartupBusy] = useState(false);
   const [error, setError] = useState("");
   const [lens, setLens] = useState("wide");
   const [resolution, setResolution] = useState("640x400");
@@ -1219,7 +1303,13 @@ function App() {
           )}
         </>
       ) : tab === "startup" ? (
-        <StartupPanel key={connected ? state.device.host : "disconnected"} connected={connected} />
+        <div className="startup-panels" key={connected ? state.device.host : "disconnected"}>
+          <StartupPanel connected={connected} blocked={state.light_meter?.state === "running"} onBusy={setStartupBusy}>
+            <LightMeter connected={connected} host={state.device.host}
+            disabled={startupBusy || Boolean(state.recorder) || Boolean(busy) ||
+              Boolean(state.vio && !["stopped", "disconnected"].includes(state.vio.state))} />
+          </StartupPanel>
+        </div>
       ) : tab === "vio" ? (
         <>
           <div className="page-heading">

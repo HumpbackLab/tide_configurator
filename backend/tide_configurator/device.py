@@ -28,6 +28,7 @@ class Device:
     def __init__(self, workspace: Path, board_id: str = 'tidesense'):
         self.workspace = workspace
         self.client = None
+        self._connection = None
         self.daemon = None
         self.link = None
         self.preview_url = None
@@ -120,6 +121,89 @@ class Device:
             finally:
                 sftp.close()
             return self.camera_settings()
+
+    @property
+    def _uvc_script(self):
+        return self.board.data_dir.rstrip('/') + '/tidesense-uvc/run.sh'
+
+    def uvc_phase_status(self):
+        with self.lock:
+            return json.loads(self.execute([self._uvc_script, 'phase-status']))
+
+    def uvc_phase_start(self):
+        with self.lock:
+            self.execute([self._uvc_script, 'apply-phase'])
+            return self._wait_for_uvc(self.uvc_phase_status,
+                                      lambda status: status['phase_status'] != 'measuring',
+                                      timeout=85)
+
+    def uvc_auto_start(self, phase_lock=False):
+        with self.lock:
+            self.execute([self._uvc_script, 'apply-phase-ae' if phase_lock else 'apply-auto'])
+            status = self._wait_for_uvc(self.uvc_phase_status,
+                                        lambda item: item['phase_status'] != 'measuring', timeout=65)
+            if phase_lock and status.get('phase_status') == 'fallback':
+                return status
+            if status.get('live_profile') != ('400p50-ae-lock' if phase_lock else '400p50-ae'):
+                raise RuntimeError('50 fps 自动曝光启动失败，请检查设备 UVC 日志')
+            return status
+
+    def measure_light(self, identifier, progress=None):
+        if not re.fullmatch(r'[0-9a-f]{32}', identifier):
+            raise ValueError('测光任务 ID 无效')
+        with self.lock:
+            self.execute([self._uvc_script, 'meter-light', identifier])
+
+            def status():
+                current = json.loads(self.execute([self._uvc_script, 'meter-status']))
+                if current.get('id') != identifier:
+                    raise RuntimeError('设备测光任务标识不匹配')
+                if progress:
+                    progress(current.get('stage', 'capturing'))
+                return current
+
+            result = self._wait_for_uvc(status, lambda item: item.get('state') in ('complete', 'failed'), timeout=100)
+            remote = str(PurePosixPath(self._uvc_script).parent / 'light-meter' / identifier)
+            if result['state'] != 'complete':
+                log = self.execute(['tail', '-c', '3000', remote + '/log'])
+                raise RuntimeError('测光或恢复 UVC 失败：' + log[-1800:])
+            if progress:
+                progress('downloading')
+            folder = self.workspace / 'light-meter' / identifier
+            folder.mkdir(parents=True, exist_ok=True)
+            sftp = self.client.open_sftp()
+            try:
+                sftp.get_channel().settimeout(15)
+                with sftp.open(remote + '/survey.bin', 'rb') as source:
+                    data = source.read(8192*104+1)
+                if not data or len(data) > 8192*104:
+                    raise RuntimeError('设备测光数据为空或超出长度限制')
+                destination = folder / 'samples.bin'
+                destination.write_bytes(data)
+                with sftp.open(remote + '/log', 'rb') as source:
+                    (folder / 'device.log').write_bytes(source.read(65536))
+            finally:
+                sftp.close()
+            return destination, result.get('restored_profile', '')
+
+    def _wait_for_uvc(self, read_status, completed, timeout=65):
+        connection = self._connection
+        if not connection:
+            raise RuntimeError('UVC 正在重新启动，请重新连接设备后查看设置')
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            try:
+                if self.client is None or not self.client.get_transport().is_active():
+                    self.drop_connection()
+                    self.connect(*connection)
+                result = read_status()
+            except (OSError, EOFError, RuntimeError, ValueError, paramiko.SSHException):
+                self.drop_connection()
+                continue
+            if completed(result):
+                return result
+        raise RuntimeError('等待 UVC 重新启动超时，请重新连接后查看状态')
 
     def execute(self, arguments):
         client = self.client
@@ -336,6 +420,7 @@ class Device:
                                  board=board.id, model=board.model, architecture=architecture, kernel=kernel,
                                  free_bytes=int(disk[3]) * 1024,
                                  fingerprint='SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('='))
+                self._connection = (host, port, username, password, board_id)
                 return self.info
             except Exception:
                 client.close()
@@ -717,13 +802,13 @@ class Device:
             self._close_session()
             if self.client:
                 self.client.close()
-            self.client = self.daemon = self.remote = None
+            self.client = self.daemon = self.remote = self._connection = None
             self.info = {'connected': False}
 
     def drop_connection(self):
         """Discard a lost connection locally; never wait for remote cleanup."""
         client, daemon, link = self.client, self.daemon, self.link
-        self.client = self.daemon = self.remote = self.link = None
+        self.client = self.daemon = self.remote = self.link = self._connection = None
         self.preview_url = self.http_base = self.http_token = None
         self.info = {'connected': False}
         if client:
