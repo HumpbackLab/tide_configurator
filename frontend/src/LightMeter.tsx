@@ -1,19 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, LoaderCircle, Play, Sun, Waves } from "lucide-react";
+import { Download, LoaderCircle, Play } from "lucide-react";
 import { displayEnvelope, exposureAverage, simulateLight, type LightModel, type LightPoint } from "./lightModel";
 
 type Measurement = {
-  id: string; created: string; host: string; sampling_hz: number; sample_count: number; duration_s: number;
-  frequency_hz: number; period_ms: number; fundamental_r2: number; waveform_r2: number; missing_edges: number;
-  model: LightModel; samples: [number, number][]; fit: [number, number][]; recommended_phase: number;
+  id: string; created: string; host: string; missing_edges: number;
+  frequency_hz: number; period_ms: number;
+  model: LightModel; samples: [number, number][]; recommended_phase: number;
   restored_profile: string;
 };
 type Status = { state: "idle" | "running" | "complete" | "failed"; stage: string; error?: string; result?: Measurement | null };
 const stages: Record<string, string> = { queued: "准备测光", stopping: "暂停当前 UVC", capturing: "采集灯光波形",
   restoring: "恢复原 UVC 输出", downloading: "取回测光数据", analyzing: "拟合频率与波形", complete: "测光完成" };
 const BLUE = "#28769a", ORANGE = "#d77a40", GREEN = "#198038";
-async function request(method: "GET" | "POST" = "GET"): Promise<Status> {
-  const response = await fetch("/api/startup/light-meter", { method });
+async function request(method: "GET" | "POST", cancel?: AbortSignal): Promise<Status> {
+  const timeout = AbortSignal.timeout(8000);
+  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+  const response = await fetch("/api/startup/light-meter", { method, signal });
   const value = await response.json();
   if (!response.ok) throw new Error(value.detail || "测光请求失败");
   return value;
@@ -104,6 +106,9 @@ export function LightMeter({ connected, disabled = false, host }:
   { connected: boolean; disabled?: boolean; host?: string }) {
   const [status, setStatus] = useState<Status>({ state: "idle", stage: "" });
   const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const poll = useRef<AbortController | null>(null);
+  const starting = useRef(false);
   const [fps, setFps] = useState(50);
   const [exposure, setExposure] = useState(1);
   const [phase, setPhase] = useState(0);
@@ -113,11 +118,29 @@ export function LightMeter({ connected, disabled = false, host }:
   const running = status.state === "running";
   useEffect(() => {
     let active = true;
-    const refresh = () => request().then(value => { if (active) { setStatus(value); setError(""); } })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
-    refresh();
-    const timer = setInterval(refresh, 1200);
-    return () => { active = false; clearInterval(timer); };
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      if (starting.current) {
+        timer = setTimeout(refresh, 1200);
+        return;
+      }
+      const controller = new AbortController();
+      poll.current = controller;
+      try {
+        const value = await request("GET", controller.signal);
+        if (controller.signal.aborted) return;
+        setStatus(value);
+        setPollError("");
+        if (value.state === "running") setError("");
+      } catch (reason) {
+        if (!controller.signal.aborted) setPollError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        if (poll.current === controller) poll.current = null;
+        if (active) timer = setTimeout(refresh, 1200);
+      }
+    }
+    void refresh();
+    return () => { active = false; clearTimeout(timer); poll.current?.abort(); };
   }, []);
   useEffect(() => {
     if (result && initialized !== result.id) {
@@ -143,7 +166,11 @@ export function LightMeter({ connected, disabled = false, host }:
   }, [result, fps, phase, exposure, prediction]);
 
   async function start() {
+    if (starting.current) return;
+    starting.current = true;
+    poll.current?.abort();
     setError("");
+    setPollError("");
     setStatus(current => ({ ...current, state: "running", stage: "queued", error: "" }));
     try {
       const next = await request("POST");
@@ -151,6 +178,8 @@ export function LightMeter({ connected, disabled = false, host }:
     } catch (reason) {
       setStatus(current => ({ ...current, state: "failed" }));
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      starting.current = false;
     }
   }
   function preset(longExposure: boolean) {
@@ -168,59 +197,63 @@ export function LightMeter({ connected, disabled = false, host }:
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <section className="panel light-meter-panel" aria-label="灯光测量与曝光仿真">
-    <div className="panel-heading light-heading"><div><p className="eyebrow">LIGHT METER</p><h2><Sun size={19} />灯光测量与曝光仿真</h2>
-      <p className="field-hint">先测量灯光，再比较不同帧率和曝光时间下的帧间亮度。</p></div>
-      <button type="button" className="button primary" disabled={!connected || disabled || running} onClick={start}>
-        {running ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />}{running ? "正在测光…" : "开始测光"}
-      </button></div>
     <div className="light-body">
-      <p className="field-hint">测光使用左目 640×32，约 990 fps。期间短暂停止 UVC，结束后恢复原输出；请保持取景和灯光稳定。</p>
-      {!connected && <p className="field-hint">连接相机后可点击“开始测光”。已有测光结果仍可用于仿真。</p>}
-      {disabled && !running && <p className="field-hint">请先关闭网页相机预览、录制或 VIO，并等待其他设备操作完成。</p>}
-      {running && <div className="light-progress" role="status"><LoaderCircle size={15} className="spin" />{stages[status.stage] || "测光处理中"}<span>通常约 30 秒</span></div>}
-      {(error || status.error) && <p className="inline-error" role="alert">{error || status.error}</p>}
-      {result && status.state === "failed" && <p className="field-hint">本次测光未得到可用结果。下方保留上次成功测量的曲线，时间标注见数据旁。</p>}
-      {result && running && <p className="field-hint">新测量完成前，下方显示上一次测光结果。</p>}
-      {!result && !running && <div className="light-empty"><Waves size={34} strokeWidth={1} /><h3>从一段真实测量开始</h3>
-        <p>点击“开始测光”，获取实测波形、拟合曲线和曝光仿真。</p></div>}
+      <div className="light-toolbar">
+        <button type="button" className="button primary" disabled={!connected || disabled || running} onClick={start}>
+          {running ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />}{running ? "正在测光…" : "开始测光"}
+        </button>
+        {running ? <p className="field-hint" role="status">{stages[status.stage] || "测光处理中"}</p> :
+          <p className="field-hint">{!connected ? "连接相机后即可测光。" :
+            disabled ? "请先结束预览、录制、VIO 或其他设备操作。" : "测光会短暂停止 UVC。请保持相机和灯光稳定。"}</p>}
+      </div>
+      {(error || status.error || pollError) && <p className="inline-error" role="alert">{error || status.error || pollError}</p>}
       {result && prediction && chartData && <>
-        <div className="light-metrics">
-          <div><span>主要频闪频率</span><strong>{result.frequency_hz.toFixed(3)} <small>Hz</small></strong></div>
-          <div><span>灯光周期</span><strong>{result.period_ms.toFixed(3)} <small>ms</small></strong></div>
-          <div><span>实测采样率</span><strong>{result.sampling_hz.toFixed(2)} <small>fps</small></strong></div>
-          <div><span>波形拟合 R²</span><strong>{result.waveform_r2.toFixed(3)}</strong></div>
+        <div className="light-measurement">
+          <div>
+            <span>{running || status.state === "failed" ? "上次测光频率" : "灯光频率"} <strong>{result.frequency_hz.toFixed(2)} Hz</strong></span>
+            <span className="field-hint">周期 {result.period_ms.toFixed(2)} ms · {new Date(result.created).toLocaleString("zh-CN", { hour12: false })}</span>
+          </div>
+          <button type="button" className="light-link" onClick={download}><Download size={14} />导出 CSV</button>
         </div>
-        <div className="light-source"><span>{result.sample_count.toLocaleString()} 个样本 · {result.duration_s.toFixed(2)} s · {result.missing_edges} 个 FSIN 缺口</span>
-          <span>{new Date(result.created).toLocaleString("zh-CN", { hour12: false })}</span>
-          <button type="button" className="light-link" onClick={download}><Download size={13} />导出测光 CSV</button></div>
         {result.host !== host && connected && <p className="light-notice">当前显示此前设备 {result.host} 的测量，请重新测光更新。</p>}
-        {result.restored_profile === "400p40" && <p className="field-hint">本次测光结束时输出为 40 fps；可在开机启动模块确认档位。</p>}
-        <div className="light-controls">
-          <Slider label="帧率" value={fps} min={1} max={240} step={.001} unit="fps" onChange={value => {
-            setFps(value); setExposure(current => Math.min(current, 1000 / value));
-          }} />
-          <Slider label="曝光时间" value={exposure} min={.1} max={Math.min(50, 1000 / fps)} step={.001} unit="ms" onChange={setExposure} />
-          <Slider label="曝光中心相位" value={phase} min={0} max={360} step={.1} unit="°" onChange={setPhase} />
-          <Slider label="观察时长" value={seconds} min={1} max={60} step={.5} unit="s" onChange={setSeconds} />
-        </div>
-        <div className="light-presets"><span>快速比较</span>
-          <button type="button" className="button light" onClick={() => preset(true)}>整周期曝光 · {result.period_ms.toFixed(2)} ms</button>
-          <button type="button" className="button light" onClick={() => preset(false)}>同步短曝光 · 1 ms</button>
-          <span className="field-hint">仅改变仿真，不写入设备</span></div>
-        <div className="light-plot-heading"><h3>实测波形与曝光窗口</h3><span>放大前 80 ms · 拟合使用全部样本</span></div>
-        <Chart series={[{ name: "实测亮度", color: BLUE, points: chartData.raw, dots: true },
-          { name: "周期拟合曲线", color: ORANGE, points: chartData.fitted },
-          { name: "预测每帧曝光均值", color: GREEN, points: chartData.predicted, dots: true }]}
-          xmax={80} ymin={chartData.ymin} ymax={chartData.ymax} xlabel="时间（ms）" windows={chartData.windows} tooltip />
-        <div className="light-plot-heading"><h3>预测逐帧亮度</h3><span>绿色折线越平，帧间亮度越稳定</span></div>
-        <div className={`light-verdict ${prediction.peakToPeakPercent < 2 ? "stable" : "variable"}`}>
-          <strong>{prediction.peakToPeakPercent < 2 ? "模型预测：帧间亮度较稳定" : "模型预测：存在帧间亮度波动"}</strong>
-          <span>峰峰波动 / 均值 <b>{prediction.peakToPeakPercent.toFixed(2)}%</b></span>
-          <span>亮度变异系数 <b>{prediction.cvPercent.toFixed(2)}%</b></span>
-        </div>
-        <Chart series={[{ name: `${fps.toFixed(3)} fps · ${exposure.toFixed(3)} ms`, color: GREEN, points: prediction.points,
-          dots: prediction.points.length < 90 }]} xmax={seconds} ymin={chartData.ymin} ymax={chartData.ymax} xlabel="时间（s）" tooltip />
-        <p className="light-footnote">在 40–400 Hz 范围拟合稳定周期，按整个曝光窗口计算平均光强，并补偿测光曝光的积分响应。仿真假定灯光保持该周期，不代表改参后的绝对灰度；增益、过曝和运动模糊需实机复测。短于 0.491 ms 的曝光与高于当前采样范围的 PWM 无法由本次测量充分验证。2% 为此处的波动提示阈值，并非视觉频闪标准。</p>
+        {result.restored_profile === "400p40" && <p className="light-notice">本次测光结束时，UVC 输出为 40 fps。</p>}
+        <section className="light-settings" aria-label="曝光设置">
+          <div className="light-section-heading"><h3>曝光设置</h3><span className="field-hint">仅用于仿真</span></div>
+          <div className="light-controls">
+            <Slider label="帧率" value={fps} min={1} max={240} step={.001} unit="fps" onChange={value => {
+              setFps(value); setExposure(current => Math.min(current, 1000 / value));
+            }} />
+            <Slider label="曝光时间" value={exposure} min={.1} max={Math.min(50, 1000 / fps)} step={.001} unit="ms" onChange={setExposure} />
+          </div>
+          <div className="light-presets">
+            <button type="button" className="button light" onClick={() => preset(true)}>整周期曝光 · {result.period_ms.toFixed(2)} ms</button>
+            <button type="button" className="button light" onClick={() => preset(false)}>同步短曝光 · 1 ms</button>
+          </div>
+          <details className="light-details light-phase-settings">
+            <summary>调整曝光相位</summary>
+            <Slider label="曝光中心相位" value={phase} min={0} max={360} step={.1} unit="°" onChange={setPhase} />
+          </details>
+        </section>
+        <section className="light-prediction" aria-labelledby="light-prediction-title">
+          <div className="light-prediction-heading">
+            <div><h3 id="light-prediction-title">预测逐帧亮度</h3><p className="field-hint">曲线越平，帧间亮度越稳定。</p></div>
+            <Slider label="观察时长" value={seconds} min={1} max={60} step={.5} unit="s" onChange={setSeconds} />
+          </div>
+          <div className={`light-verdict ${prediction.peakToPeakPercent < 2 ? "stable" : "variable"}`}>
+            <strong>{prediction.peakToPeakPercent < 2 ? "亮度较稳定" : "亮度有波动"}</strong>
+            <span>波动幅度 <b>{prediction.peakToPeakPercent.toFixed(2)}%</b></span>
+          </div>
+          <Chart series={[{ name: "预测亮度", color: GREEN, points: prediction.points,
+            dots: prediction.points.length < 90 }]} xmax={seconds} ymin={chartData.ymin} ymax={chartData.ymax} xlabel="时间（s）" tooltip />
+        </section>
+        <details className="light-details light-waveform">
+          <summary>查看实测波形与曝光窗口</summary>
+          <p className="field-hint">显示前 80 ms。{result.missing_edges > 0 && ` 采样中有 ${result.missing_edges} 个同步缺口。`}</p>
+          <Chart series={[{ name: "实测亮度", color: BLUE, points: chartData.raw, dots: true },
+            { name: "灯光拟合", color: ORANGE, points: chartData.fitted },
+            { name: "预测帧亮度", color: GREEN, points: chartData.predicted, dots: true }]}
+            xmax={80} ymin={chartData.ymin} ymax={chartData.ymax} xlabel="时间（ms）" windows={chartData.windows} tooltip />
+        </details>
       </>}
     </div>
   </section>;

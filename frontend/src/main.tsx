@@ -90,6 +90,7 @@ function TransferStatus({ value }: { value: TransferProgress }) {
   </div>;
 }
 type Snapshot = {
+  device_reconnecting?: boolean;
   device: {
     connected: boolean;
     board?: string;
@@ -126,7 +127,7 @@ type Board = { id: string; model: string; default_host: string };
 const startupProfiles = {
   "800p60": "1280×800 @60 fps",
   "400p40": "640×400 @40 fps",
-  "400p50-ae": "640×400 @50 fps（100HZ灯光防频闪）",
+  "400p50-ae": "640×400 @50 fps（防频闪档 & 自动曝光）",
   "480p180": "640×480 @180 fps",
   "400p210": "640×400 @210 fps",
 };
@@ -200,9 +201,10 @@ const date = (text: string) =>
   new Date(text).toLocaleString("zh-CN", { hour12: false });
 const size = (n = 0) =>
   n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${(n / 1e6).toFixed(1)} MB`;
-async function api(path: string, body?: unknown, method: "GET" | "POST" | "DELETE" = "POST") {
+async function api(path: string, body?: unknown, method: "GET" | "POST" | "DELETE" = "POST", signal?: AbortSignal) {
   const response = await fetch(`/api${path}`, {
     method,
+    signal,
     ...(method === "POST" ? {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body ?? {}),
@@ -256,6 +258,7 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
   const [phase, setPhase] = useState<UvcPhaseStatus | null>(null);
   const wantsAuto = draft?.program === "uvc" && ["400p50-ae", "400p50-ae-lock"].includes(draft.uvc_profile);
   const lockEnabled = draft?.uvc_profile === "400p50-ae-lock";
@@ -266,19 +269,23 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
   useEffect(() => {
     if (!connected || disabled) return;
     let active = true;
+    let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const data: StartupStatus = await api("/startup/settings", undefined, "GET");
+        const data: StartupStatus = await api("/startup/settings", undefined, "GET", AbortSignal.timeout(10000));
         if (!active) return;
         setSaved(data);
         setDraft((current) => current ?? data);
+        setReadError("");
       } catch (error) {
-        if (active) setError(String(error instanceof Error ? error.message : error));
+        if (active) setReadError(error instanceof DOMException && error.name === "TimeoutError"
+          ? "读取设备设置超时，正在重试。" : String(error instanceof Error ? error.message : error));
+      } finally {
+        if (active) timer = setTimeout(refresh, 3000);
       }
     }
     refresh();
-    const timer = setInterval(refresh, 3000);
-    return () => { active = false; clearInterval(timer); };
+    return () => { active = false; clearTimeout(timer); };
   }, [connected, disabled]);
 
   useEffect(() => {
@@ -353,7 +360,7 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
       <form onSubmit={save}>
         <div className="vio-panel-body startup-fields">
           {!connected && <p className="field-hint">连接设备后可以读取并修改开机设置。</p>}
-          {connected && !draft && !error && <p className="field-hint">正在读取设备设置…</p>}
+          {connected && !draft && !readError && <p className="field-hint">{blocked ? "等待设备重新连接…" : "正在读取设备设置…"}</p>}
           {connected && draft && <>
             <label className="field">
               <span>启动程序</span>
@@ -373,11 +380,11 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
               </select>
             </label>}
             {wantsAuto && <label><input type="checkbox" checked={lockEnabled} disabled={disabled}
-              onChange={(event) => setDraft({ ...draft, uvc_profile: event.target.checked ? "400p50-ae-lock" : "400p50-ae" })} /> 启用灯光锁相</label>}
+              onChange={(event) => setDraft({ ...draft, uvc_profile: event.target.checked ? "400p50-ae-lock" : "400p50-ae" })} /> 启用灯光锁相（减轻画面忽明忽暗的“呼吸”现象）</label>}
             {wantsAuto && <details className="meter-fold">
               <summary>灯光测量与曝光仿真（可选）
                 <span className="field-hint" style={{ display: "block", fontWeight: 400 }}>
-                  启动此档位无需手动测光。展开可查看灯光频率、亮度曲线，并模拟不同曝光设置的效果。
+                  可查看灯光频率、比较曝光效果。启动档位无需手动测光。
                 </span>
               </summary>
               {children}
@@ -391,7 +398,8 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
               </select>
             </label>}
           </>}
-          {error && <p className="field-hint inline-error" role="alert">{error}</p>}
+          {(error || (connected && !blocked && readError)) &&
+            <p className="field-hint inline-error" role="alert">{error || readError}</p>}
           {message && <p className="field-hint" role="status">{message}</p>}
           {wantsAuto && <p className="field-hint" role="status">{uvcProfileMessage(phase)}</p>}
         </div>
@@ -414,6 +422,8 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
 function App() {
   const [state, setState] = useState<Snapshot>(empty);
   const [online, setOnline] = useState(false);
+  const connected = online && state.device.connected;
+  const deviceReconnecting = online && state.device_reconnecting === true;
   const [tab, setTab] = useState<"calibration" | "dataset" | "results" | "vio" | "startup">(
     "calibration",
   );
@@ -501,11 +511,12 @@ function App() {
     }
   }, [state.frame?.width, state.frame?.height]);
   useEffect(() => {
-    if (!state.device.connected) {
+    if (!connected) {
       setExposureSaved(null);
       setExposureError("");
       return;
     }
+    if (deviceReconnecting) return;
     let active = true;
     fetch("/api/camera/settings")
       .then(async (response) => {
@@ -523,20 +534,19 @@ function App() {
       })
       .catch((reason) => { if (active) setExposureError(String(reason)); });
     return () => { active = false; };
-  }, [state.device.connected, state.device.host, state.device.board]);
+  }, [connected, deviceReconnecting, state.device.host, state.device.board]);
   useEffect(() => {
-    if (!state.device.connected || (tab !== "vio" && tab !== "results")) return;
+    if (!connected || deviceReconnecting || (tab !== "vio" && tab !== "results")) return;
     const refresh = () => fetch("/api/vio/status").catch(() => {});
     refresh();
     const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
-  }, [state.device.connected, tab]);
+  }, [connected, deviceReconnecting, tab]);
   const recorder = state.recorder;
   const recording = recorder?.state === "recording";
   const recordingBusy =
     !!recorder &&
     ["preparing", "recording", "finalizing"].includes(recorder.state);
-  const connected = state.device.connected;
   const preview = !!recorder;
   const partialPreview = preview && !!state.frame && (state.frame.camera_mask ?? 3) !== 3;
   const candidates = state.captures.filter((c) => c.status === "complete");
@@ -697,7 +707,7 @@ function App() {
           </div>
           <div>
             <p className="eyebrow">
-              {connected ? "CONNECTED DEVICE" : "DEVICE CONNECTION"}
+              {deviceReconnecting ? "正在切换设备" : connected ? "CONNECTED DEVICE" : "DEVICE CONNECTION"}
             </p>
             <h2>{connected ? state.device.model : `连接你的 ${boards.find((item) => item.id === board)?.model || "TideSense"}`}</h2>
             <p className="mono muted">
@@ -734,7 +744,7 @@ function App() {
               : "button primary connect-button"
           }
           disabled={
-            !!busy ||
+            !online || deviceReconnecting || !!busy ||
             recordingBusy ||
             Object.values(state.transfers).some((t) => t.status === "running")
           }
@@ -749,7 +759,7 @@ function App() {
           ) : (
             <Plug size={16} />
           )}
-          {connected ? "断开连接" : "连接设备"}
+          {deviceReconnecting ? "设备切换中…" : connected ? "断开连接" : "连接设备"}
         </button>
       </section>
       <nav className="tabs" aria-label="主要功能">
@@ -1304,7 +1314,7 @@ function App() {
         </>
       ) : tab === "startup" ? (
         <div className="startup-panels" key={connected ? state.device.host : "disconnected"}>
-          <StartupPanel connected={connected} blocked={state.light_meter?.state === "running"} onBusy={setStartupBusy}>
+          <StartupPanel connected={connected} blocked={deviceReconnecting || state.light_meter?.state === "running"} onBusy={setStartupBusy}>
             <LightMeter connected={connected} host={state.device.host}
             disabled={startupBusy || Boolean(state.recorder) || Boolean(busy) ||
               Boolean(state.vio && !["stopped", "disconnected"].includes(state.vio.state))} />

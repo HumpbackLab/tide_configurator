@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import socket
+from contextlib import contextmanager
 import stat
 import threading
 import time
@@ -67,18 +68,20 @@ class Device:
 
     def camera_settings(self):
         with self.lock:
-            sftp = self.client.open_sftp()
-            try:
+            client = self.client
+            with self._ssh_deadline(client):
+                sftp = client.open_sftp()
                 try:
-                    with sftp.open(self.board.camera_settings, 'rb') as source:
-                        data = source.read(4097)
-                except OSError as exc:
-                    if exc.errno != errno.ENOENT:
-                        raise
-                    return {'exposure_max_us': 500, 'source': 'default',
-                            'path': self.board.camera_settings}
-            finally:
-                sftp.close()
+                    try:
+                        with sftp.open(self.board.camera_settings, 'rb') as source:
+                            data = source.read(4097)
+                    except OSError as exc:
+                        if exc.errno != errno.ENOENT:
+                            raise
+                        return {'exposure_max_us': 500, 'source': 'default',
+                                'path': self.board.camera_settings}
+                finally:
+                    sftp.close()
             if len(data) > 4096:
                 raise RuntimeError('设备相机设置文件过长')
             try:
@@ -169,21 +172,21 @@ class Device:
                 raise RuntimeError('测光或恢复 UVC 失败：' + log[-1800:])
             if progress:
                 progress('downloading')
+            client = self.client
+            with self._ssh_deadline(client):
+                with client.open_sftp() as sftp:
+                    sftp.get_channel().settimeout(15)
+                    with sftp.open(remote + '/survey.bin', 'rb') as source:
+                        data = source.read(8192*104+1)
+                    if not data or len(data) > 8192*104:
+                        raise RuntimeError('设备测光数据为空或超出长度限制')
+                    with sftp.open(remote + '/log', 'rb') as source:
+                        log_data = source.read(65536)
             folder = self.workspace / 'light-meter' / identifier
             folder.mkdir(parents=True, exist_ok=True)
-            sftp = self.client.open_sftp()
-            try:
-                sftp.get_channel().settimeout(15)
-                with sftp.open(remote + '/survey.bin', 'rb') as source:
-                    data = source.read(8192*104+1)
-                if not data or len(data) > 8192*104:
-                    raise RuntimeError('设备测光数据为空或超出长度限制')
-                destination = folder / 'samples.bin'
-                destination.write_bytes(data)
-                with sftp.open(remote + '/log', 'rb') as source:
-                    (folder / 'device.log').write_bytes(source.read(65536))
-            finally:
-                sftp.close()
+            destination = folder / 'samples.bin'
+            destination.write_bytes(data)
+            (folder / 'device.log').write_bytes(log_data)
             return destination, result.get('restored_profile', '')
 
     def _wait_for_uvc(self, read_status, completed, timeout=65):
@@ -205,16 +208,42 @@ class Device:
                 return result
         raise RuntimeError('等待 UVC 重新启动超时，请重新连接后查看状态')
 
-    def execute(self, arguments):
-        client = self.client
+    @contextmanager
+    def _ssh_deadline(self, client, timeout=15):
         if not client:
             raise ConnectionError('设备连接已中断，请重新连接')
-        _, output, error = client.exec_command(shlex.join(arguments), timeout=15)
-        data = output.read().decode(errors='replace')
-        errors = error.read().decode(errors='replace')
-        if output.channel.recv_exit_status():
-            raise RuntimeError(errors.strip() or data.strip() or '设备命令失败')
-        return data.strip()
+        transport = client.get_transport()
+        if transport is None or not transport.is_active():
+            raise ConnectionError('设备连接已中断，请重新连接')
+        expired = threading.Event()
+
+        def abort():
+            expired.set()
+            transport.close()
+
+        # The channel timeout does not cover the SSH exec/subsystem reply.
+        deadline = threading.Timer(timeout, abort)
+        deadline.daemon = True
+        deadline.start()
+        try:
+            yield
+        finally:
+            deadline.cancel()
+            if expired.is_set():
+                raise TimeoutError('设备 SSH 响应超时')
+
+    def execute(self, arguments):
+        client = self.client
+        with self._ssh_deadline(client):
+            _, output, error = client.exec_command(shlex.join(arguments), timeout=15)
+            try:
+                data = output.read().decode(errors='replace')
+                errors = error.read().decode(errors='replace')
+                if output.channel.recv_exit_status():
+                    raise RuntimeError(errors.strip() or data.strip() or '设备命令失败')
+                return data.strip()
+            finally:
+                output.channel.close()
 
     def _board_script(self, name, *arguments, timeout=30):
         if not self.client:
@@ -223,19 +252,21 @@ class Device:
                         'vio-deploy.sh', 'vio-apply.sh'}:
             raise ValueError('未知板级脚本')
         script = (ROOT / 'boards' / self.board.id / name).read_bytes()
-        channel = self.client.get_transport().open_session(timeout=10)
-        channel.settimeout(timeout)
-        try:
-            channel.exec_command('sh -s -- ' + shlex.join(str(arg) for arg in arguments))
-            channel.sendall(script)
-            channel.shutdown_write()
-            output = channel.makefile('rb').read().decode(errors='replace').strip()
-            error = channel.makefile_stderr('rb').read().decode(errors='replace').strip()
-            if channel.recv_exit_status():
-                raise RuntimeError(error[-2000:] or output[-2000:] or '板端脚本执行失败')
-            return output
-        finally:
-            channel.close()
+        client = self.client
+        with self._ssh_deadline(client, timeout=timeout):
+            channel = client.get_transport().open_session(timeout=10)
+            channel.settimeout(timeout)
+            try:
+                channel.exec_command('sh -s -- ' + shlex.join(str(arg) for arg in arguments))
+                channel.sendall(script)
+                channel.shutdown_write()
+                output = channel.makefile('rb').read().decode(errors='replace').strip()
+                error = channel.makefile_stderr('rb').read().decode(errors='replace').strip()
+                if channel.recv_exit_status():
+                    raise RuntimeError(error[-2000:] or output[-2000:] or '板端脚本执行失败')
+                return output
+            finally:
+                channel.close()
 
     def vio_status(self):
         with self.lock:

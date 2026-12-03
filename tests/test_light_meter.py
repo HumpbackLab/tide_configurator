@@ -6,6 +6,7 @@ import time
 from unittest.mock import MagicMock
 
 import numpy as np
+import paramiko
 import pytest
 from fastapi.testclient import TestClient
 
@@ -124,14 +125,16 @@ def test_device_downloads_only_its_completed_measurement(tmp_path):
     device.execute = MagicMock(side_effect=['{}', json.dumps(done)])
     device._wait_for_uvc = lambda read, completed, timeout: read()
     payload = b'\0'*(3400*104)
-    device.client.open_sftp.return_value.open.side_effect = lambda path, mode: BytesIO(payload if path.endswith('/survey.bin') else b'meter log')
+    session = device.client.open_sftp.return_value
+    session.__enter__.return_value = session
+    session.open.side_effect = lambda path, mode: BytesIO(payload if path.endswith('/survey.bin') else b'meter log')
     progress = []
     path, restored = device.measure_light(identifier, progress.append)
     assert path.read_bytes() == payload
     assert path.parent.name == identifier
     assert restored == '400p50-lock'
     assert progress == ['complete', 'downloading']
-    device.client.open_sftp.return_value.close.assert_called_once()
+    session.__exit__.assert_called_once_with(None, None, None)
     with pytest.raises(ValueError):
         device.measure_light('../other')
 
@@ -149,3 +152,28 @@ def test_device_rejects_stale_job_or_failed_restore_before_download(tmp_path):
     with pytest.raises(RuntimeError, match='restore failed'):
         device.measure_light('a'*32)
     device.client.open_sftp.assert_not_called()
+
+
+@pytest.mark.parametrize('stall', ['handshake', 'download'])
+def test_download_deadline_releases_the_device(tmp_path, monkeypatch, stall):
+    identifier = 'a'*32
+    device = Device(tmp_path)
+    client = device.client = MagicMock()
+    transport = client.get_transport.return_value
+    closed = threading.Event()
+    transport.close.side_effect = closed.set
+    device.execute = lambda args: '{}'
+    device._wait_for_uvc = lambda read, completed, timeout: dict(state='complete')
+    deadline = device._ssh_deadline
+    monkeypatch.setattr(device, '_ssh_deadline', lambda client: deadline(client, timeout=.05))
+
+    def wait_for_lost_reply(*args, **kwargs):
+        assert closed.wait(2), 'Download still holds the device lock'
+        raise paramiko.SSHException('Channel closed')
+
+    wait = client.open_sftp if stall == 'handshake' else client.open_sftp.return_value.__enter__.return_value.open
+    wait.side_effect = wait_for_lost_reply
+    with pytest.raises(TimeoutError, match='设备 SSH 响应超时'):
+        device.measure_light(identifier)
+    transport.close.assert_called_once_with()
+    assert not (tmp_path/'light-meter'/identifier/'samples.bin').exists()

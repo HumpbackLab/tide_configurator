@@ -179,7 +179,8 @@ class State:
         self.save()
 
     def snapshot(self):
-        return dict(device=self.uvc_restarting_device or self.device.info, recorder=self.recorder,
+        return dict(device=self.uvc_restarting_device or self.device.info,
+                    device_reconnecting=self.uvc_restarting_device is not None, recorder=self.recorder,
                     frame=self.frame, preview_url=self.device.preview_url,
                     vio=self.vio, vio_transfer=self.vio_transfer,
                     cpu_percent=self.cpu_percent,
@@ -559,6 +560,8 @@ def create_app(workspace=None):
     @app.get('/api/camera/settings')
     async def camera_settings(request: Request):
         service = request.app.state.console
+        if service.uvc_restarting_device is not None:
+            raise HTTPException(409, '设备正在切换 UVC，请稍候')
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
         return await asyncio.to_thread(service.device.camera_settings)
@@ -566,6 +569,8 @@ def create_app(workspace=None):
     @app.get('/api/startup/settings')
     async def startup_settings(request: Request):
         service = request.app.state.console
+        if service.uvc_restarting_device is not None:
+            raise HTTPException(409, '设备正在切换 UVC，请稍候')
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
         return await asyncio.to_thread(service.device.startup_settings)
@@ -596,6 +601,8 @@ def create_app(workspace=None):
     @app.get('/api/startup/uvc/phase-lock')
     async def uvc_phase_status(request: Request):
         service = request.app.state.console
+        if service.uvc_restarting_device is not None:
+            return {'live_profile': '', 'phase_status': 'measuring'}
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
         return await asyncio.to_thread(service.device.uvc_phase_status)
