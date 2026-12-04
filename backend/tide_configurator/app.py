@@ -27,6 +27,7 @@ from .device import Device, ROOT
 from .boards import list_boards
 from .vio import MAX_ARCHIVE_BYTES, validate_package
 from . import target
+from .light_meter import analyze as analyze_light
 from .jobs import Jobs, write_json, tail
 from .ros import RosTelemetry
 
@@ -52,7 +53,7 @@ class CameraSettings(BaseModel):
 
 class StartupSettings(BaseModel):
     program: Literal['uvc', 'vio', 'none']
-    uvc_profile: Literal['800p60', '400p40', '480p180', '400p210']
+    uvc_profile: Literal['800p60', '400p40', '400p50-ae', '400p50-ae-lock', '400p50-lock', '480p180', '400p210']
     vio_output: Literal['pose', 'pose_images']
 
 
@@ -85,6 +86,7 @@ class State:
         workspace.mkdir(parents=True, exist_ok=True)
         (workspace / 'captures').mkdir(exist_ok=True)
         self.device = Device(workspace)
+        self.uvc_restarting_device = None
         self.vio = {'state': 'disconnected'}
         self.vio_transfer = {'status': 'idle', 'stage': '', 'bytes': 0, 'total': 0}
         self.cpu_percent = None
@@ -112,6 +114,10 @@ class State:
         self.transfers = {}
         self.transfer_tasks = set()
         self.operation = asyncio.Lock()
+        self.light_meter = {'state': 'idle', 'stage': ''}
+        self.light_meter_task = None
+        light_path = workspace / 'light-meter' / 'latest.json'
+        self.light_result = json.loads(light_path.read_text()) if light_path.exists() else None
         self.captures = json.loads((workspace / 'captures.json').read_text()) if (workspace / 'captures.json').exists() else []
         for item in self.captures:
             if item['status'] in ('preparing', 'recording', 'finalizing'):
@@ -173,13 +179,15 @@ class State:
         self.save()
 
     def snapshot(self):
-        return dict(device=self.device.info, recorder=self.recorder,
+        return dict(device=self.uvc_restarting_device or self.device.info,
+                    device_reconnecting=self.uvc_restarting_device is not None, recorder=self.recorder,
                     frame=self.frame, preview_url=self.device.preview_url,
                     vio=self.vio, vio_transfer=self.vio_transfer,
                     cpu_percent=self.cpu_percent,
                     trajectory=dict(points=self.pose_seq, session=self.pose_session,
                                     available=self.trajectory_path.is_file()),
                     ros=dict(connected=self.ros.running, error=self.ros.error or self.ros_error),
+                    light_meter=dict(self.light_meter),
                     error=self.capture_error or self.error or (self.recorder or {}).get('preview_error', ''),
                     captures=list(reversed(self.captures)), jobs=self.jobs.all(), transfers=self.transfers)
 
@@ -453,6 +461,8 @@ class State:
         self.save()
 
     async def shutdown(self):
+        if self.light_meter_task and not self.light_meter_task.done():
+            await self.light_meter_task
         await self.stop_cpu_poller()
         await self.ros.stop()
         if self.trajectory_file is not None:
@@ -550,6 +560,8 @@ def create_app(workspace=None):
     @app.get('/api/camera/settings')
     async def camera_settings(request: Request):
         service = request.app.state.console
+        if service.uvc_restarting_device is not None:
+            raise HTTPException(409, '设备正在切换 UVC，请稍候')
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
         return await asyncio.to_thread(service.device.camera_settings)
@@ -557,6 +569,8 @@ def create_app(workspace=None):
     @app.get('/api/startup/settings')
     async def startup_settings(request: Request):
         service = request.app.state.console
+        if service.uvc_restarting_device is not None:
+            raise HTTPException(409, '设备正在切换 UVC，请稍候')
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
         return await asyncio.to_thread(service.device.startup_settings)
@@ -570,6 +584,59 @@ def create_app(workspace=None):
             return await asyncio.to_thread(service.device.startup_settings_save,
                                            body.program, body.uvc_profile, body.vio_output)
 
+    @asynccontextmanager
+    async def uvc_restart(service):
+        await service.stop_cpu_poller()
+        service.uvc_restarting_device = service.device.info
+        try:
+            yield
+        finally:
+            service.uvc_restarting_device = None
+            if service.device.info.get('connected') and service.device.client is not None:
+                service.cpu_poller = asyncio.create_task(service.poll_cpu())
+            elif not service.device.info.get('connected'):
+                service.vio = {'state': 'disconnected'}
+                service.cpu_percent = None
+
+    @app.get('/api/startup/uvc/phase-lock')
+    async def uvc_phase_status(request: Request):
+        service = request.app.state.console
+        if service.uvc_restarting_device is not None:
+            return {'live_profile': '', 'phase_status': 'measuring'}
+        if not service.device.info.get('connected'):
+            raise ValueError('请先连接设备')
+        return await asyncio.to_thread(service.device.uvc_phase_status)
+
+    @app.post('/api/startup/uvc/phase-lock')
+    async def uvc_phase_start(request: Request):
+        service = request.app.state.console
+        async with service.operation:
+            if not service.device.info.get('connected'):
+                raise ValueError('请先连接设备')
+            if service.recorder or service.active:
+                raise ValueError('请先关闭网页相机预览和录制，再启动 UVC 锁相')
+            service.vio = await asyncio.to_thread(service.device.vio_status)
+            if service.vio['state'] != 'stopped':
+                raise ValueError('请先停止 VIO 再启动 UVC 锁相')
+            async with uvc_restart(service):
+                return await asyncio.to_thread(service.device.uvc_phase_start)
+
+    @app.post('/api/startup/uvc/auto-exposure')
+    async def uvc_auto_start(request: Request, phase_lock: bool = False):
+        service = request.app.state.console
+        async with service.operation:
+            if not service.device.info.get('connected'):
+                raise ValueError('请先连接设备')
+            if service.recorder or service.active:
+                raise ValueError('请先关闭网页预览和录制，再启动 UVC 自动曝光')
+            service.vio = await asyncio.to_thread(service.device.vio_status)
+            if service.vio['state'] != 'stopped':
+                raise ValueError('请先停止 VIO 再启动 UVC 自动曝光')
+            async with uvc_restart(service):
+                if phase_lock:
+                    return await asyncio.to_thread(service.device.uvc_auto_start, True)
+                return await asyncio.to_thread(service.device.uvc_auto_start)
+
     @app.post('/api/startup/uvc/stop')
     async def startup_uvc_stop(request: Request):
         service = request.app.state.console
@@ -577,6 +644,51 @@ def create_app(workspace=None):
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
             return await asyncio.to_thread(service.device.startup_uvc_stop)
+
+    @app.get('/api/startup/light-meter')
+    async def light_meter_status(request: Request):
+        service = request.app.state.console
+        return dict(service.light_meter, result=service.light_result)
+
+    async def run_light_meter(service, identifier):
+        try:
+            async with service.operation:
+                if service.recorder or service.active:
+                    raise ValueError('请先关闭网页预览和录制，再开始测光')
+                service.vio = await asyncio.to_thread(service.device.vio_status)
+                if service.vio['state'] != 'stopped':
+                    raise ValueError('请先停止 VIO，再开始测光')
+                host = service.device.info.get('host')
+                async with uvc_restart(service):
+                    def progress(stage):
+                        service.light_meter.update(stage=stage)
+                    path, restored = await asyncio.to_thread(service.device.measure_light, identifier, progress)
+                    progress('analyzing')
+                    result = await asyncio.to_thread(analyze_light, path)
+                    result.update(id=identifier, host=host, restored_profile=restored)
+                    result_path = service.workspace / 'light-meter' / 'latest.json'
+                    result_path.parent.mkdir(parents=True, exist_ok=True)
+                    await asyncio.to_thread(write_json, result_path, result)
+                    service.light_result = result
+                    service.light_meter.update(state='complete', stage='complete', error='')
+        except Exception as exc:
+            service.light_meter.update(state='failed', stage='failed', error=str(exc))
+
+    @app.post('/api/startup/light-meter', status_code=202)
+    async def light_meter_start(request: Request):
+        service = request.app.state.console
+        if service.light_meter_task and not service.light_meter_task.done():
+            raise HTTPException(409, '测光正在进行，请等待完成')
+        if service.operation.locked():
+            raise HTTPException(409, '其他设备操作正在进行，请稍后测光')
+        if not service.device.info.get('connected'):
+            raise ValueError('请先连接设备')
+        if service.recorder or service.active:
+            raise ValueError('请先关闭网页预览和录制，再开始测光')
+        identifier = uuid.uuid4().hex
+        service.light_meter = dict(id=identifier, state='running', stage='queued', error='')
+        service.light_meter_task = asyncio.create_task(run_light_meter(service, identifier))
+        return dict(service.light_meter)
 
     @app.post('/api/camera/settings')
     async def camera_settings_save(body: CameraSettings, request: Request):
@@ -903,6 +1015,7 @@ def create_app(workspace=None):
         if not service.trajectory_path.is_file():
             raise HTTPException(404, '当前没有可下载的 VIO 轨迹')
         return FileResponse(service.trajectory_path, filename=f'vio-{service.pose_session}.jsonl')
+
 
     dist = Path(os.environ.get('TIDE_FRONTEND_DIST', ROOT / 'frontend/dist'))
     if dist.is_dir():

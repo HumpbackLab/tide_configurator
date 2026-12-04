@@ -1970,11 +1970,71 @@ html {
 .transfer-status progress { width: 100%; height: 5px; accent-color: var(--blue, #1765ff); }
 .transfer-status small { font-size: 11px; overflow-wrap: anywhere; }
 .capture-entry > .transfer-status { padding: 0 18px 16px 48px; }
-.startup-panel {
-  max-width: 680px;
+.startup-panels {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
 }
+.startup-panel { max-width: 680px; width: 100%; }
 
 .startup-fields {
   display: grid;
   gap: 16px;
 }
+
+.light-body { padding: 20px 24px 24px; display: grid; gap: 16px; }
+.light-toolbar, .light-measurement { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.light-toolbar .button { min-width: 110px; }
+.light-toolbar .spin { animation: light-spin 1.1s linear infinite; }
+@keyframes light-spin { to { transform: rotate(360deg); } }
+.light-measurement { justify-content: space-between; padding: 12px 14px; background: #f4f8fb; border-radius: 6px; }
+.light-measurement > div { display: grid; gap: 3px; font-size: 13px; }
+.light-measurement strong { margin-left: 4px; color: #1d3d50; font-size: 17px; font-variant-numeric: tabular-nums; }
+.light-link { background: transparent; border: 0; color: #28769a; display: flex; align-items: center; gap: 6px; padding: 6px 0; font-size: 12px; }
+.light-notice { color: #8c5c0e; background: #fff6df; padding: 12px; font-size: 12px; }
+.light-settings, .light-prediction { display: grid; gap: 12px; min-width: 0; }
+.light-section-heading, .light-prediction-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.light-section-heading h3, .light-prediction h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.light-prediction { border-top: 1px solid var(--line); padding-top: 16px; }
+.light-prediction-heading > div:first-child { display: grid; gap: 4px; }
+.light-prediction-heading > .light-slider { flex: 0 1 280px; grid-template-columns: minmax(0, 1fr) 82px; align-items: center; }
+.light-prediction-heading input[type=range], .light-prediction-heading .light-range { grid-column: 1 / -1; }
+.light-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 12px; }
+.light-slider { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 12px; border: 1px solid #dce5eb; border-radius: 6px; background: #f7f9fb; }
+.light-param-name { color: #294553; font-size: 13px; font-weight: 600; }
+.light-number { display: flex; gap: 8px; align-items: center; padding-right: 9px; border: 1px solid #c9d6df; border-radius: 4px; background: white; color: var(--muted); font-size: 12px; }
+.light-number:focus-within { outline: 2px solid #28769a; }
+.light-number input { flex: 1; min-width: 0; width: 0; padding: 6px 0 6px 9px; border: 0; background: transparent; font-size: 14px; font-variant-numeric: tabular-nums; }
+.light-slider input[type=range] { width: 100%; accent-color: #28769a; margin: 0; }
+.light-range { display: flex; justify-content: space-between; color: #82909a; }
+.light-range small { font-size: 10px; }
+.light-presets { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.light-presets .button { font-size: 12px; min-height: 34px; padding: 0 12px; }
+.light-details > summary { cursor: pointer; padding: 6px 0; font-size: 13px; font-weight: 600; color: #34536a; }
+.light-details > :not(summary) { margin-top: 8px; }
+.light-phase-settings .light-slider { max-width: 320px; }
+.light-waveform { border-top: 1px solid var(--line); padding-top: 6px; min-width: 0; }
+.light-chart { min-width: 0; }
+.light-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.light-chart svg text { font-size: 12px; fill: #70808b; }
+.light-grid { stroke: #e3e9ee; stroke-width: .8; }
+.light-legend { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; min-height: 27px; font-size: 11px; color: #5c707d; padding-left: 6px; }
+.light-legend > span { display: flex; align-items: center; gap: 6px; }
+.light-legend i { display: inline-block; width: 18px; height: 2px; }
+.light-legend i.light-window-key { height: 9px; width: 12px; background: #19803815; border: 1px solid #19803855; }
+.light-legend output { font-size: 10px; color: #28769a; margin-left: auto; font-variant-numeric: tabular-nums; }
+.light-verdict { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; padding: 13px 16px; background: #f4f8f6; border-left: 3px solid #198038; font-size: 12px; color: #315943; }
+.light-verdict.variable { background: #fff8ee; border-color: #d39533; color: #805e29; }
+.light-verdict strong { font-weight: 500; }
+.light-verdict > span { font-size: 11px; }
+.light-verdict b { margin-left: 6px; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+ .light-body { padding: 12px; }
+ .light-prediction-heading > .light-slider { flex-basis: 100%; }
+ .light-legend { gap: 10px; font-size: 10px; }
+ .light-chart svg { min-height: 180px; } .light-verdict { gap: 12px; }
+}
+
+.meter-fold { grid-column: 1 / -1; min-width: 0; border-top: 1px solid #ddd; }
+.meter-fold > summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.meter-fold .light-meter-panel { box-shadow: none; }

@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import socket
+from contextlib import contextmanager
 import stat
 import threading
 import time
@@ -28,6 +29,7 @@ class Device:
     def __init__(self, workspace: Path, board_id: str = 'tidesense'):
         self.workspace = workspace
         self.client = None
+        self._connection = None
         self.daemon = None
         self.link = None
         self.preview_url = None
@@ -66,18 +68,20 @@ class Device:
 
     def camera_settings(self):
         with self.lock:
-            sftp = self.client.open_sftp()
-            try:
+            client = self.client
+            with self._ssh_deadline(client):
+                sftp = client.open_sftp()
                 try:
-                    with sftp.open(self.board.camera_settings, 'rb') as source:
-                        data = source.read(4097)
-                except OSError as exc:
-                    if exc.errno != errno.ENOENT:
-                        raise
-                    return {'exposure_max_us': 500, 'source': 'default',
-                            'path': self.board.camera_settings}
-            finally:
-                sftp.close()
+                    try:
+                        with sftp.open(self.board.camera_settings, 'rb') as source:
+                            data = source.read(4097)
+                    except OSError as exc:
+                        if exc.errno != errno.ENOENT:
+                            raise
+                        return {'exposure_max_us': 500, 'source': 'default',
+                                'path': self.board.camera_settings}
+                finally:
+                    sftp.close()
             if len(data) > 4096:
                 raise RuntimeError('设备相机设置文件过长')
             try:
@@ -121,16 +125,125 @@ class Device:
                 sftp.close()
             return self.camera_settings()
 
-    def execute(self, arguments):
-        client = self.client
+    @property
+    def _uvc_script(self):
+        return self.board.data_dir.rstrip('/') + '/tidesense-uvc/run.sh'
+
+    def uvc_phase_status(self):
+        with self.lock:
+            return json.loads(self.execute([self._uvc_script, 'phase-status']))
+
+    def uvc_phase_start(self):
+        with self.lock:
+            self.execute([self._uvc_script, 'apply-phase'])
+            return self._wait_for_uvc(self.uvc_phase_status,
+                                      lambda status: status['phase_status'] != 'measuring',
+                                      timeout=85)
+
+    def uvc_auto_start(self, phase_lock=False):
+        with self.lock:
+            self.execute([self._uvc_script, 'apply-phase-ae' if phase_lock else 'apply-auto'])
+            status = self._wait_for_uvc(self.uvc_phase_status,
+                                        lambda item: item['phase_status'] != 'measuring', timeout=65)
+            if phase_lock and status.get('phase_status') == 'fallback':
+                return status
+            if status.get('live_profile') != ('400p50-ae-lock' if phase_lock else '400p50-ae'):
+                raise RuntimeError('50 fps 自动曝光启动失败，请检查设备 UVC 日志')
+            return status
+
+    def measure_light(self, identifier, progress=None):
+        if not re.fullmatch(r'[0-9a-f]{32}', identifier):
+            raise ValueError('测光任务 ID 无效')
+        with self.lock:
+            self.execute([self._uvc_script, 'meter-light', identifier])
+
+            def status():
+                current = json.loads(self.execute([self._uvc_script, 'meter-status']))
+                if current.get('id') != identifier:
+                    raise RuntimeError('设备测光任务标识不匹配')
+                if progress:
+                    progress(current.get('stage', 'capturing'))
+                return current
+
+            result = self._wait_for_uvc(status, lambda item: item.get('state') in ('complete', 'failed'), timeout=100)
+            remote = str(PurePosixPath(self._uvc_script).parent / 'light-meter' / identifier)
+            if result['state'] != 'complete':
+                log = self.execute(['tail', '-c', '3000', remote + '/log'])
+                raise RuntimeError('测光或恢复 UVC 失败：' + log[-1800:])
+            if progress:
+                progress('downloading')
+            client = self.client
+            with self._ssh_deadline(client):
+                with client.open_sftp() as sftp:
+                    sftp.get_channel().settimeout(15)
+                    with sftp.open(remote + '/survey.bin', 'rb') as source:
+                        data = source.read(8192*104+1)
+                    if not data or len(data) > 8192*104:
+                        raise RuntimeError('设备测光数据为空或超出长度限制')
+                    with sftp.open(remote + '/log', 'rb') as source:
+                        log_data = source.read(65536)
+            folder = self.workspace / 'light-meter' / identifier
+            folder.mkdir(parents=True, exist_ok=True)
+            destination = folder / 'samples.bin'
+            destination.write_bytes(data)
+            (folder / 'device.log').write_bytes(log_data)
+            return destination, result.get('restored_profile', '')
+
+    def _wait_for_uvc(self, read_status, completed, timeout=65):
+        connection = self._connection
+        if not connection:
+            raise RuntimeError('UVC 正在重新启动，请重新连接设备后查看设置')
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            try:
+                if self.client is None or not self.client.get_transport().is_active():
+                    self.drop_connection()
+                    self.connect(*connection)
+                result = read_status()
+            except (OSError, EOFError, RuntimeError, ValueError, paramiko.SSHException):
+                self.drop_connection()
+                continue
+            if completed(result):
+                return result
+        raise RuntimeError('等待 UVC 重新启动超时，请重新连接后查看状态')
+
+    @contextmanager
+    def _ssh_deadline(self, client, timeout=15):
         if not client:
             raise ConnectionError('设备连接已中断，请重新连接')
-        _, output, error = client.exec_command(shlex.join(arguments), timeout=15)
-        data = output.read().decode(errors='replace')
-        errors = error.read().decode(errors='replace')
-        if output.channel.recv_exit_status():
-            raise RuntimeError(errors.strip() or data.strip() or '设备命令失败')
-        return data.strip()
+        transport = client.get_transport()
+        if transport is None or not transport.is_active():
+            raise ConnectionError('设备连接已中断，请重新连接')
+        expired = threading.Event()
+
+        def abort():
+            expired.set()
+            transport.close()
+
+        # The channel timeout does not cover the SSH exec/subsystem reply.
+        deadline = threading.Timer(timeout, abort)
+        deadline.daemon = True
+        deadline.start()
+        try:
+            yield
+        finally:
+            deadline.cancel()
+            if expired.is_set():
+                raise TimeoutError('设备 SSH 响应超时')
+
+    def execute(self, arguments):
+        client = self.client
+        with self._ssh_deadline(client):
+            _, output, error = client.exec_command(shlex.join(arguments), timeout=15)
+            try:
+                data = output.read().decode(errors='replace')
+                errors = error.read().decode(errors='replace')
+                if output.channel.recv_exit_status():
+                    raise RuntimeError(errors.strip() or data.strip() or '设备命令失败')
+                return data.strip()
+            finally:
+                output.channel.close()
 
     def _board_script(self, name, *arguments, timeout=30):
         if not self.client:
@@ -139,19 +252,21 @@ class Device:
                         'vio-deploy.sh', 'vio-apply.sh'}:
             raise ValueError('未知板级脚本')
         script = (ROOT / 'boards' / self.board.id / name).read_bytes()
-        channel = self.client.get_transport().open_session(timeout=10)
-        channel.settimeout(timeout)
-        try:
-            channel.exec_command('sh -s -- ' + shlex.join(str(arg) for arg in arguments))
-            channel.sendall(script)
-            channel.shutdown_write()
-            output = channel.makefile('rb').read().decode(errors='replace').strip()
-            error = channel.makefile_stderr('rb').read().decode(errors='replace').strip()
-            if channel.recv_exit_status():
-                raise RuntimeError(error[-2000:] or output[-2000:] or '板端脚本执行失败')
-            return output
-        finally:
-            channel.close()
+        client = self.client
+        with self._ssh_deadline(client, timeout=timeout):
+            channel = client.get_transport().open_session(timeout=10)
+            channel.settimeout(timeout)
+            try:
+                channel.exec_command('sh -s -- ' + shlex.join(str(arg) for arg in arguments))
+                channel.sendall(script)
+                channel.shutdown_write()
+                output = channel.makefile('rb').read().decode(errors='replace').strip()
+                error = channel.makefile_stderr('rb').read().decode(errors='replace').strip()
+                if channel.recv_exit_status():
+                    raise RuntimeError(error[-2000:] or output[-2000:] or '板端脚本执行失败')
+                return output
+            finally:
+                channel.close()
 
     def vio_status(self):
         with self.lock:
@@ -336,6 +451,7 @@ class Device:
                                  board=board.id, model=board.model, architecture=architecture, kernel=kernel,
                                  free_bytes=int(disk[3]) * 1024,
                                  fingerprint='SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('='))
+                self._connection = (host, port, username, password, board_id)
                 return self.info
             except Exception:
                 client.close()
@@ -717,13 +833,13 @@ class Device:
             self._close_session()
             if self.client:
                 self.client.close()
-            self.client = self.daemon = self.remote = None
+            self.client = self.daemon = self.remote = self._connection = None
             self.info = {'connected': False}
 
     def drop_connection(self):
         """Discard a lost connection locally; never wait for remote cleanup."""
         client, daemon, link = self.client, self.daemon, self.link
-        self.client = self.daemon = self.remote = self.link = None
+        self.client = self.daemon = self.remote = self.link = self._connection = None
         self.preview_url = self.http_base = self.http_token = None
         self.info = {'connected': False}
         if client:

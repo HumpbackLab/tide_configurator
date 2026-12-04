@@ -12,6 +12,26 @@ import pytest
 from tide_configurator.device import Device
 
 
+def test_ssh_exec_reply_has_a_deadline(tmp_path, monkeypatch):
+    device = Device(tmp_path)
+    client = device.client = MagicMock()
+    transport = client.get_transport.return_value
+    closed = threading.Event()
+    transport.close.side_effect = closed.set
+
+    def wait_for_lost_reply(*args, **kwargs):
+        if not closed.wait(2):
+            pytest.fail('SSH command is still waiting for the exec acknowledgement')
+        raise paramiko.SSHException('Channel closed')
+
+    client.exec_command.side_effect = wait_for_lost_reply
+    deadline = device._ssh_deadline
+    monkeypatch.setattr(device, '_ssh_deadline', lambda client: deadline(client, timeout=.05))
+    with pytest.raises(TimeoutError, match='设备 SSH 响应超时'):
+        device.execute(['settings'])
+    transport.close.assert_called_once_with()
+
+
 @pytest.mark.parametrize('cached,hashed,port', [
     (None, False, 22),
     ('matching', False, 22),
