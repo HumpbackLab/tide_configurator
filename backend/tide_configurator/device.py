@@ -68,42 +68,75 @@ class Device:
 
     def camera_settings(self):
         with self.lock:
-            client = self.client
-            with self._ssh_deadline(client):
-                sftp = client.open_sftp()
-                try:
-                    try:
-                        with sftp.open(self.board.camera_settings, 'rb') as source:
-                            data = source.read(4097)
-                    except OSError as exc:
-                        if exc.errno != errno.ENOENT:
-                            raise
-                        return {'exposure_max_us': 500, 'source': 'default',
-                                'path': self.board.camera_settings}
-                finally:
-                    sftp.close()
-            if len(data) > 4096:
-                raise RuntimeError('设备相机设置文件过长')
-            try:
-                lines = [line.strip() for line in data.decode('ascii').splitlines()
-                         if line.strip() and not line.lstrip().startswith('#')]
-            except UnicodeDecodeError as exc:
-                raise RuntimeError('设备相机设置文件不是 ASCII 文本') from exc
-            match = re.fullmatch(r'exposure_max_us\s*=\s*([1-9][0-9]*)', lines[0]) if len(lines) == 1 else None
-            if not match or int(match[1]) > 50000:
-                raise RuntimeError('设备相机设置文件无效：需要 exposure_max_us=1..50000')
-            return {'exposure_max_us': int(match[1]), 'source': 'file',
+            values, _ = self._read_camera_settings()
+            return {'exposure_max_us': int(values.get('exposure_max_us', '500')),
+                    'left_inverted': values.get('left_inverted') == '1',
+                    'right_inverted': values.get('right_inverted') == '1',
+                    'source': 'file' if 'exposure_max_us' in values else 'default',
                     'path': self.board.camera_settings}
 
-    def camera_settings_save(self, exposure_max_us: int):
+    def _read_camera_settings(self):
+        client = self.client
+        with self._ssh_deadline(client):
+            sftp = client.open_sftp()
+            try:
+                with sftp.open(self.board.camera_settings, 'rb') as source:
+                    data = source.read(4097)
+            except OSError as exc:
+                if exc.errno != errno.ENOENT:
+                    raise
+                return {}, []
+            finally:
+                sftp.close()
+        if len(data) > 4096:
+            raise RuntimeError('设备相机设置文件过长')
+        try:
+            lines = data.decode('ascii').splitlines()
+        except UnicodeDecodeError as exc:
+            raise RuntimeError('设备相机设置文件不是 ASCII 文本') from exc
+        values = {}
+        preserved = []
+        has_gyro_filter = False
+        for line in lines:
+            if not line.strip() or line.lstrip().startswith('#'):
+                preserved.append(line)
+                continue
+            key, separator, value = map(str.strip, line.partition('='))
+            if key == 'gyro_filter_mode' and separator:
+                preserved.append(line)
+                has_gyro_filter = True
+                continue
+            valid = (key == 'exposure_max_us' and re.fullmatch(r'[1-9][0-9]*', value)
+                     and int(value) <= 50000
+                     or key in ('left_inverted', 'right_inverted') and value in ('0', '1'))
+            if not valid or key in values:
+                raise RuntimeError(f'设备相机设置文件无效：{line}')
+            values[key] = value
+        if not values and not has_gyro_filter:
+            raise RuntimeError('设备相机设置文件无效：缺少相机设置')
+        return values, preserved
+
+    def camera_settings_save(self, exposure_max_us: int,
+                             left_inverted: bool | None = None, right_inverted: bool | None = None):
         with self.lock:
             if type(exposure_max_us) is not int or not 1 <= exposure_max_us <= 50000:
                 raise ValueError('自动曝光上限必须在 1..50000 µs 之间')
-            if self.remote:
-                raise ValueError('请先关闭相机预览再修改曝光上限')
             help_text = self.execute([self.recorder_path, '--help'])
             if 'TIDE_CAM_CONFIG_PATH' not in help_text:
                 raise RuntimeError('设备录制器版本过旧，请先更新后再修改曝光上限')
+            values, preserved = self._read_camera_settings()
+            values['exposure_max_us'] = str(exposure_max_us)
+            for key, enabled in (('left_inverted', left_inverted), ('right_inverted', right_inverted)):
+                if enabled is not None:
+                    values[key] = '1' if enabled else '0'
+                # An omitted key means normal orientation and is accepted by older recorders.
+                if values.get(key) == '0':
+                    del values[key]
+            if ('left_inverted' in values or 'right_inverted' in values) and 'left_inverted' not in help_text:
+                raise RuntimeError('设备录制器版本过旧，请先更新后再设置相机倒置')
+            contents = '\n'.join(preserved + [f'{key}={value}' for key, value in values.items()]) + '\n'
+            if len(contents) > 4096:
+                raise RuntimeError('设备相机设置文件过长')
             destination = self.board.camera_settings
             parent = str(PurePosixPath(destination).parent)
             temporary = str(PurePosixPath(parent) / ('.camera.conf.' + uuid.uuid4().hex + '.tmp'))
@@ -112,7 +145,7 @@ class Device:
             try:
                 sftp.get_channel().settimeout(15)
                 with sftp.open(temporary, 'wb') as target:
-                    target.write(f'exposure_max_us={exposure_max_us}\n'.encode('ascii'))
+                    target.write(contents.encode('ascii'))
                     target.flush()
                 self.execute(['mv', '-f', temporary, destination])
             except Exception:
@@ -193,11 +226,16 @@ class Device:
         connection = self._connection
         if not connection:
             raise RuntimeError('UVC 正在重新启动，请重新连接设备后查看设置')
+        return self._wait_for_device(connection, read_status, completed, timeout,
+                                     '等待 UVC 重新启动超时，请重新连接后查看状态')
+
+    def _wait_for_device(self, connection, read_status, completed, timeout, timeout_message):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             time.sleep(1)
             try:
-                if self.client is None or not self.client.get_transport().is_active():
+                transport = self.client.get_transport() if self.client else None
+                if transport is None or not transport.is_active():
                     self.drop_connection()
                     self.connect(*connection)
                 result = read_status()
@@ -206,7 +244,30 @@ class Device:
                 continue
             if completed(result):
                 return result
-        raise RuntimeError('等待 UVC 重新启动超时，请重新连接后查看状态')
+        raise RuntimeError(timeout_message)
+
+    def reboot(self):
+        with self.lock:
+            connection = self._connection
+            if not connection:
+                raise ValueError('请先连接设备')
+            boot_id_path = ['cat', '/proc/sys/kernel/random/boot_id']
+            boot_id = self.execute(boot_id_path)
+            if not boot_id:
+                raise RuntimeError('无法读取设备启动标识')
+            self._close_session()
+            self.execute(['sh', '-c', '''
+                export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+                if [ "$(id -u)" != 0 ]; then
+                    echo '请使用 root 账户重启设备' >&2
+                    exit 1
+                fi
+                command -v reboot >/dev/null && command -v nohup >/dev/null || exit 1
+                nohup sh -c 'sleep 1; exec reboot' </dev/null >/dev/null 2>&1 &
+            '''])
+            self._wait_for_device(connection, lambda: self.execute(boot_id_path),
+                                  lambda current: bool(current) and current != boot_id, 90,
+                                  '等待设备重启超时，请检查设备连接')
 
     @contextmanager
     def _ssh_deadline(self, client, timeout=15):

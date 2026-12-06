@@ -791,17 +791,6 @@ h1 {
   color: #8d8d8d;
   line-height: 1.6;
 }
-.camera-setting-action {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.camera-setting-action .button {
-  flex: 0 0 auto;
-}
 .field input,
 .field select,
 .field textarea,
@@ -1980,6 +1969,16 @@ html {
 .startup-fields {
   display: grid;
   gap: 16px;
+}
+.camera-orientation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+.camera-orientation label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .light-body { padding: 20px 24px 24px; display: grid; gap: 16px; }

@@ -71,9 +71,10 @@ No fixed IP or extra address entry is needed. The host defaults to Cyclone DDS a
 `RMW_IMPLEMENTATION` and `CYCLONEDDS_URI` settings. VIO continues after closing the browser;
 after reboot, the device uses its saved startup settings.
 
-Use Startup Settings to select UVC, VIO, or None for the next boot. UVC defaults
+Use Settings to select UVC, VIO, or None for the next boot. UVC defaults
 to 640×400 at 40 fps and offers four profiles, all with the right sensor as the
 sync master. VIO can publish poses alone or poses with both JPEG camera images.
+The Settings page can reboot the connected device and automatically reconnect.
 To free the cameras for preview, recording, or manual VIO, stop the current UVC
 session from the same page and wait for the USB network to reconnect.
 
@@ -102,9 +103,11 @@ default; set `SCHUR_ROS=0` to disable publishing.
 
 Calibration uses the `scale-misalignment` IMU model. Recordings and calibration results are saved in
 the project's `data/` directory by default.
-The automatic exposure limit is stored on the device in `/mnt/data/tide-configurator/camera.conf`,
-with content such as `exposure_max_us=1200`. Change it in the recording settings or edit the file directly;
-the setting takes effect when capture is restarted. The file path is specified by the board configuration.
+Camera settings are saved to `/mnt/data/tide-configurator/camera.conf` on the device.
+For example, `exposure_max_us=1200` caps exposure for preview, recording, and VIO at 1200 µs.
+`left_inverted=1` and `right_inverted=1` independently rotate each OV9281 sensor image by 180°.
+Inversion defaults to off. Changes take effect the next time capture starts.
+VIO calibration must match the image orientation. The board configuration specifies the file path.
 
 ## Board configuration
 

@@ -125,10 +125,11 @@ def test_camera_settings_use_sftp_without_device_helper(tmp_path):
 
     sftp = device.client.open_sftp.return_value
     sftp.open.side_effect = remote_open
+    recorder_help = 'TIDE_CAM_CONFIG_PATH'
 
     def execute(args):
         if args == [device.recorder_path, '--help']:
-            return 'TIDE_CAM_CONFIG_PATH' if updated_recorder else 'old recorder'
+            return recorder_help if updated_recorder else 'old recorder'
         if args[:2] == ['mkdir', '-p']:
             return ''
         if args[:2] == ['mv', '-f']:
@@ -144,13 +145,50 @@ def test_camera_settings_use_sftp_without_device_helper(tmp_path):
     assert device.camera_settings_save(1200)['exposure_max_us'] == 1200
     assert files[device.board.camera_settings] == b'exposure_max_us=1200\n'
     files[device.board.camera_settings] = b'# edited on device\nexposure_max_us = 700\n'
-    assert device.camera_settings()['exposure_max_us'] == 700
+    assert device.camera_settings() == dict(
+        exposure_max_us=700, left_inverted=False, right_inverted=False,
+        source='file', path=device.board.camera_settings)
+    with pytest.raises(RuntimeError, match='版本过旧'):
+        device.camera_settings_save(1200, left_inverted=True)
+    recorder_help += ' left_inverted right_inverted'
+    files[device.board.camera_settings] += b'gyro_filter_mode=osr4\n'
+    device.remote = '/tmp/active-preview'
+    saved = device.camera_settings_save(1200, left_inverted=False, right_inverted=True)
+    assert (saved['left_inverted'], saved['right_inverted']) == (False, True)
+    assert files[device.board.camera_settings] == (
+        b'# edited on device\ngyro_filter_mode=osr4\nexposure_max_us=1200\nright_inverted=1\n')
+    assert device.camera_settings_save(1500)['right_inverted'] is True
+    saved = device.camera_settings_save(1500, left_inverted=True, right_inverted=False)
+    assert (saved['left_inverted'], saved['right_inverted']) == (True, False)
+    assert device.camera_settings_save(1500, left_inverted=False)['left_inverted'] is False
     files[device.board.camera_settings] = b'exposure_max_us=0\n'
     with pytest.raises(RuntimeError, match='设置文件无效'):
         device.camera_settings()
-    device.remote = '/tmp/active-preview'
-    with pytest.raises(ValueError, match='关闭相机预览'):
-        device.camera_settings_save(1500)
+
+
+def test_reboot_reconnects_and_waits_for_new_boot_id(tmp_path, monkeypatch):
+    device = Device(tmp_path)
+    connection = device._connection = ('192.168.123.99', 22, 'root', '', 'tidesense')
+    old_client = device.client = MagicMock()
+    old_client.get_transport.return_value.is_active.side_effect = [True, False]
+    new_client = MagicMock()
+    device.execute = MagicMock(side_effect=['old-boot', '', 'old-boot', 'new-boot'])
+
+    def reconnect(*args):
+        assert args == connection
+        device.client, device._connection = new_client, connection
+        device.info = {'connected': True}
+
+    device.connect = MagicMock(side_effect=reconnect)
+    monkeypatch.setattr('tide_configurator.device.time.sleep', lambda _: None)
+    device.reboot()
+
+    boot_id_path = ['cat', '/proc/sys/kernel/random/boot_id']
+    commands = [call.args[0] for call in device.execute.call_args_list]
+    assert commands[0] == commands[2] == commands[3] == boot_id_path
+    assert commands[1][:2] == ['sh', '-c'] and 'exec reboot' in commands[1][2]
+    old_client.close.assert_called_once()
+    device.connect.assert_called_once_with(*connection)
 
 
 def test_existing_workspace_gets_missing_owner_marker(tmp_path):

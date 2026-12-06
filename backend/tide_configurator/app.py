@@ -18,7 +18,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, StrictBool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from tide_calibration import recording, prepared as preparation, recovery
@@ -49,6 +49,8 @@ class Preview(BaseModel):
 
 class CameraSettings(BaseModel):
     exposure_max_us: int = Field(ge=1, le=50000)
+    left_inverted: StrictBool | None = None
+    right_inverted: StrictBool | None = None
 
 
 class StartupSettings(BaseModel):
@@ -86,7 +88,7 @@ class State:
         workspace.mkdir(parents=True, exist_ok=True)
         (workspace / 'captures').mkdir(exist_ok=True)
         self.device = Device(workspace)
-        self.uvc_restarting_device = None
+        self.reconnecting_device = None
         self.vio = {'state': 'disconnected'}
         self.vio_transfer = {'status': 'idle', 'stage': '', 'bytes': 0, 'total': 0}
         self.cpu_percent = None
@@ -179,8 +181,8 @@ class State:
         self.save()
 
     def snapshot(self):
-        return dict(device=self.uvc_restarting_device or self.device.info,
-                    device_reconnecting=self.uvc_restarting_device is not None, recorder=self.recorder,
+        return dict(device=self.reconnecting_device or self.device.info,
+                    device_reconnecting=self.reconnecting_device is not None, recorder=self.recorder,
                     frame=self.frame, preview_url=self.device.preview_url,
                     vio=self.vio, vio_transfer=self.vio_transfer,
                     cpu_percent=self.cpu_percent,
@@ -520,6 +522,17 @@ def create_app(workspace=None):
     async def boards():
         return [board.public() for board in list_boards()]
 
+    async def refresh_device_vio(service):
+        try:
+            service.vio = await asyncio.to_thread(service.device.vio_status)
+        except (OSError, RuntimeError) + paramiko_error_types():
+            service.vio = {'state': 'unknown'}
+        if service.vio['state'] in ('running', 'external'):
+            try:
+                await service.ros.start(service.device)
+            except (OSError, RuntimeError) as exc:
+                service.ros_error = str(exc)
+
     @app.post('/api/device/connect')
     async def connect(body: Connect, request: Request):
         service = request.app.state.console
@@ -528,16 +541,8 @@ def create_app(workspace=None):
             try:
                 info = await asyncio.to_thread(service.device.connect, body.host, body.port, body.username,
                                                body.password.get_secret_value(), body.board)
-                try:
-                    service.vio = await asyncio.to_thread(service.device.vio_status)
-                except (OSError, RuntimeError):
-                    service.vio = {'state': 'unknown'}
+                await refresh_device_vio(service)
                 service.cpu_poller = asyncio.create_task(service.poll_cpu())
-                if service.vio['state'] in ('running', 'external'):
-                    try:
-                        await service.ros.start(service.device)
-                    except (OSError, RuntimeError) as exc:
-                        service.ros_error = str(exc)
                 return info
             except paramiko_error_types() as exc:
                 raise HTTPException(400, f'SSH 连接失败：{type(exc).__name__}') from exc
@@ -557,11 +562,40 @@ def create_app(workspace=None):
             service.on_tracking(False)
             return {'ok': True}
 
+    @app.post('/api/device/reboot')
+    async def reboot(request: Request):
+        service = request.app.state.console
+        if service.operation.locked() or service.reconnecting_device is not None:
+            raise HTTPException(409, '设备正在执行其他操作，请稍候')
+        async with service.operation:
+            if not service.device.info.get('connected'):
+                raise ValueError('请先连接设备')
+            if service.active or service.transfer_tasks or service.vio_transfer['status'] == 'running':
+                raise ValueError('请等待录制保存和数据传输完成')
+            if service.light_meter['state'] == 'running':
+                raise ValueError('请等待测光完成')
+            async with device_reconnect(service):
+                await service.stop_poller()
+                await service.ros.stop()
+                service.on_tracking(False)
+                try:
+                    await asyncio.to_thread(service.device.reboot)
+                except paramiko_error_types() as exc:
+                    raise HTTPException(400, f'设备重启失败：{type(exc).__name__}') from exc
+                finally:
+                    if service.device.preview_url:
+                        service.poller = asyncio.create_task(service.poll())
+                    else:
+                        service.recorder = service.frame = None
+                    if service.device.info.get('connected'):
+                        await refresh_device_vio(service)
+            return {'ok': True}
+
     @app.get('/api/camera/settings')
     async def camera_settings(request: Request):
         service = request.app.state.console
-        if service.uvc_restarting_device is not None:
-            raise HTTPException(409, '设备正在切换 UVC，请稍候')
+        if service.reconnecting_device is not None:
+            raise HTTPException(409, '设备正在重新连接，请稍候')
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
         return await asyncio.to_thread(service.device.camera_settings)
@@ -569,8 +603,8 @@ def create_app(workspace=None):
     @app.get('/api/startup/settings')
     async def startup_settings(request: Request):
         service = request.app.state.console
-        if service.uvc_restarting_device is not None:
-            raise HTTPException(409, '设备正在切换 UVC，请稍候')
+        if service.reconnecting_device is not None:
+            raise HTTPException(409, '设备正在重新连接，请稍候')
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
         return await asyncio.to_thread(service.device.startup_settings)
@@ -585,13 +619,13 @@ def create_app(workspace=None):
                                            body.program, body.uvc_profile, body.vio_output)
 
     @asynccontextmanager
-    async def uvc_restart(service):
+    async def device_reconnect(service):
         await service.stop_cpu_poller()
-        service.uvc_restarting_device = service.device.info
+        service.reconnecting_device = service.device.info
         try:
             yield
         finally:
-            service.uvc_restarting_device = None
+            service.reconnecting_device = None
             if service.device.info.get('connected') and service.device.client is not None:
                 service.cpu_poller = asyncio.create_task(service.poll_cpu())
             elif not service.device.info.get('connected'):
@@ -601,7 +635,7 @@ def create_app(workspace=None):
     @app.get('/api/startup/uvc/phase-lock')
     async def uvc_phase_status(request: Request):
         service = request.app.state.console
-        if service.uvc_restarting_device is not None:
+        if service.reconnecting_device is not None:
             return {'live_profile': '', 'phase_status': 'measuring'}
         if not service.device.info.get('connected'):
             raise ValueError('请先连接设备')
@@ -618,7 +652,7 @@ def create_app(workspace=None):
             service.vio = await asyncio.to_thread(service.device.vio_status)
             if service.vio['state'] != 'stopped':
                 raise ValueError('请先停止 VIO 再启动 UVC 锁相')
-            async with uvc_restart(service):
+            async with device_reconnect(service):
                 return await asyncio.to_thread(service.device.uvc_phase_start)
 
     @app.post('/api/startup/uvc/auto-exposure')
@@ -632,7 +666,7 @@ def create_app(workspace=None):
             service.vio = await asyncio.to_thread(service.device.vio_status)
             if service.vio['state'] != 'stopped':
                 raise ValueError('请先停止 VIO 再启动 UVC 自动曝光')
-            async with uvc_restart(service):
+            async with device_reconnect(service):
                 if phase_lock:
                     return await asyncio.to_thread(service.device.uvc_auto_start, True)
                 return await asyncio.to_thread(service.device.uvc_auto_start)
@@ -659,7 +693,7 @@ def create_app(workspace=None):
                 if service.vio['state'] != 'stopped':
                     raise ValueError('请先停止 VIO，再开始测光')
                 host = service.device.info.get('host')
-                async with uvc_restart(service):
+                async with device_reconnect(service):
                     def progress(stage):
                         service.light_meter.update(stage=stage)
                     path, restored = await asyncio.to_thread(service.device.measure_light, identifier, progress)
@@ -694,14 +728,12 @@ def create_app(workspace=None):
     async def camera_settings_save(body: CameraSettings, request: Request):
         service = request.app.state.console
         async with service.operation:
+            if service.reconnecting_device is not None:
+                raise HTTPException(409, '设备正在重新连接，请稍候')
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
-            if service.recorder or service.active:
-                raise ValueError('请先关闭相机预览再修改曝光上限')
-            service.vio = await asyncio.to_thread(service.device.vio_status)
-            if service.vio['state'] != 'stopped':
-                raise ValueError('请先停止 VIO 再修改曝光上限')
-            return await asyncio.to_thread(service.device.camera_settings_save, body.exposure_max_us)
+            return await asyncio.to_thread(service.device.camera_settings_save,
+                                           body.exposure_max_us, body.left_inverted, body.right_inverted)
 
     @app.get('/api/vio/status')
     async def vio_status(request: Request):
