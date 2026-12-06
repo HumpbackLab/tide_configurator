@@ -71,6 +71,34 @@ def test_startup_settings_read_and_save_on_device(tmp_path, monkeypatch):
         device._startup.assert_called_with('stop-uvc')
 
 
+def test_reboot_requires_connected_idle_device_and_refreshes_state(tmp_path):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        service = client.app.state.console
+        device = service.device
+        endpoint = '/api/device/reboot'
+        assert client.post(endpoint).status_code == 400
+        device.info = {'connected': True}
+        service.vio_transfer['status'] = 'running'
+        device.reboot = MagicMock()
+        device.vio_status = MagicMock(return_value={'state': 'stopped'})
+        assert client.post(endpoint).status_code == 400
+        device.reboot.assert_not_called()
+
+        def reboot():
+            assert service.snapshot()['device_reconnecting'] is True
+
+        service.vio_transfer['status'] = 'idle'
+        device.reboot.side_effect = reboot
+        service.recorder = {'state': 'preview'}
+        assert client.post(endpoint).json() == {'ok': True}
+        device.reboot.assert_called_once()
+        device.vio_status.assert_called_once()
+        snapshot = client.get('/api/state').json()
+        assert snapshot['device_reconnecting'] is False
+        assert snapshot['recorder'] is None
+        assert snapshot['vio']['state'] == 'stopped'
+
+
 def test_uvc_phase_profile_can_be_saved_and_started_separately(tmp_path):
     with TestClient(create_app(tmp_path / 'workspace')) as client:
         path = '/api/startup/uvc/phase-lock'

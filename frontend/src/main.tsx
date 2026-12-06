@@ -137,6 +137,12 @@ type StartupOptions = {
   vio_output: "pose" | "pose_images";
 };
 type StartupStatus = StartupOptions & { uvc_state: "stopped" | "switching" | "active" };
+type CameraOptions = {
+  exposure_max_us: number;
+  left_inverted: boolean;
+  right_inverted: boolean;
+};
+type CameraSettings = CameraOptions & { source: "default" | "file" };
 type UvcPhaseStatus = {
   live_profile: string;
   phase_status: "idle" | "measuring" | "locked" | "fallback" | "failed";
@@ -419,6 +425,96 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
 }
 
 
+function CameraSettingsPanel({ connected, blocked, activeExposure }:
+  { connected: boolean; blocked: boolean; activeExposure?: number }) {
+  const [saved, setSaved] = useState<CameraSettings | null>(null);
+  const [exposure, setExposure] = useState("");
+  const [leftInverted, setLeftInverted] = useState(false);
+  const [rightInverted, setRightInverted] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const exposureUs = Number(exposure);
+  const validExposure = Number.isInteger(exposureUs) && exposureUs >= 1 && exposureUs <= 50000;
+  const disabled = !saved || pending || blocked;
+  const changed = saved && (saved.exposure_max_us !== exposureUs ||
+    saved.left_inverted !== leftInverted || saved.right_inverted !== rightInverted);
+
+  useEffect(() => {
+    if (!connected || blocked || saved) return;
+    let active = true;
+    api("/camera/settings", undefined, "GET", AbortSignal.timeout(10000))
+      .then((data: CameraSettings) => {
+        if (!active) return;
+        setSaved(data);
+        setExposure(String(data.exposure_max_us));
+        setLeftInverted(data.left_inverted);
+        setRightInverted(data.right_inverted);
+        setError("");
+      })
+      .catch((reason) => { if (active) setError(String(reason)); });
+    return () => { active = false; };
+  }, [connected, blocked, saved]);
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (disabled || !changed || !validExposure) return;
+    setPending(true);
+    setMessage("");
+    setError("");
+    try {
+      const options: CameraOptions = {
+        exposure_max_us: exposureUs,
+        left_inverted: leftInverted,
+        right_inverted: rightInverted,
+      };
+      const data: CameraSettings = await api("/camera/settings", options);
+      setSaved(data);
+      setMessage("已保存，下次启动采集时生效。");
+    } catch (reason) {
+      setError(String(reason instanceof Error ? reason.message : reason));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="panel startup-panel">
+      <div className="panel-heading"><h2>相机设置</h2></div>
+      <form onSubmit={save}>
+        <div className="vio-panel-body startup-fields">
+          {!connected && <p className="field-hint">连接设备后可以读取并修改相机设置。</p>}
+          {connected && !saved && !error &&
+            <p className="field-hint">{blocked ? "等待设备…" : "正在读取相机设置…"}</p>}
+          {connected && saved && <>
+            <label className="field">
+              <span>最大曝光时间 <small>µs</small></span>
+              <input type="number" min="1" max="50000" step="1" required
+                value={exposure} disabled={disabled} onChange={(event) => setExposure(event.target.value)} />
+              <small>{saved.source === "default" ? "设备默认" : "设备已保存"} {saved.exposure_max_us} µs
+                {activeExposure ? ` · 当前采集 ${activeExposure} µs` : ""}。适用于预览、录制和 VIO。</small>
+            </label>
+            <div className="camera-orientation">
+              <label><input type="checkbox" checked={leftInverted} disabled={disabled}
+                onChange={(event) => setLeftInverted(event.target.checked)} /> 左目倒置</label>
+              <label><input type="checkbox" checked={rightInverted} disabled={disabled}
+                onChange={(event) => setRightInverted(event.target.checked)} /> 右目倒置</label>
+            </div>
+            <small className="field-hint">勾选后，对应相机在下次启动采集时将画面旋转 180°。</small>
+          </>}
+          {error && <p className="field-hint inline-error" role="alert">{error}</p>}
+          {message && <p className="field-hint" role="status">{message}</p>}
+        </div>
+        {connected && saved && <div className="vio-panel-footer">
+          <button type="submit" className="button primary" disabled={disabled || !changed || !validExposure}>
+            保存相机设置
+          </button>
+        </div>}
+      </form>
+    </section>
+  );
+}
+
 function App() {
   const [state, setState] = useState<Snapshot>(empty);
   const [online, setOnline] = useState(false);
@@ -439,13 +535,10 @@ function App() {
   const vioPackageInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState("");
   const [startupBusy, setStartupBusy] = useState(false);
+  const [rebootedHost, setRebootedHost] = useState("");
   const [error, setError] = useState("");
   const [lens, setLens] = useState("wide");
   const [resolution, setResolution] = useState("640x400");
-  const [exposureDraft, setExposureDraft] = useState("500");
-  const [exposureSaved, setExposureSaved] = useState<number | null>(null);
-  const [exposureSource, setExposureSource] = useState<"default" | "file">("default");
-  const [exposureError, setExposureError] = useState("");
   const [seconds, setSeconds] = useState(120);
   const [output, setOutput] = useState("");
   const [noise, setNoise] = useState("");
@@ -510,31 +603,6 @@ function App() {
       setResolution(`${state.frame.width}x${state.frame.height}`);
     }
   }, [state.frame?.width, state.frame?.height]);
-  useEffect(() => {
-    if (!connected) {
-      setExposureSaved(null);
-      setExposureError("");
-      return;
-    }
-    if (deviceReconnecting) return;
-    let active = true;
-    fetch("/api/camera/settings")
-      .then(async (response) => {
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.detail || "无法读取设备相机设置");
-        return result as { exposure_max_us: number; source: "default" | "file" };
-      })
-      .then((result) => {
-        if (active) {
-          setExposureSaved(result.exposure_max_us);
-          setExposureSource(result.source);
-          setExposureDraft(String(result.exposure_max_us));
-          setExposureError("");
-        }
-      })
-      .catch((reason) => { if (active) setExposureError(String(reason)); });
-    return () => { active = false; };
-  }, [connected, deviceReconnecting, state.device.host, state.device.board]);
   useEffect(() => {
     if (!connected || deviceReconnecting || (tab !== "vio" && tab !== "results")) return;
     const refresh = () => fetch("/api/vio/status").catch(() => {});
@@ -707,7 +775,8 @@ function App() {
           </div>
           <div>
             <p className="eyebrow">
-              {deviceReconnecting ? "正在切换设备" : connected ? "CONNECTED DEVICE" : "DEVICE CONNECTION"}
+              {busy === "reboot" ? "正在重启设备" :
+                deviceReconnecting ? "正在切换设备" : connected ? "CONNECTED DEVICE" : "DEVICE CONNECTION"}
             </p>
             <h2>{connected ? state.device.model : `连接你的 ${boards.find((item) => item.id === board)?.model || "TideSense"}`}</h2>
             <p className="mono muted">
@@ -759,7 +828,8 @@ function App() {
           ) : (
             <Plug size={16} />
           )}
-          {deviceReconnecting ? "设备切换中…" : connected ? "断开连接" : "连接设备"}
+          {busy === "reboot" ? "设备重启中…" :
+            deviceReconnecting ? "设备切换中…" : connected ? "断开连接" : "连接设备"}
         </button>
       </section>
       <nav className="tabs" aria-label="主要功能">
@@ -768,7 +838,7 @@ function App() {
             ["calibration", "相机标定", Target],
             ["dataset", "数据录制", FolderOpen],
             ["vio", "VIO 部署", Activity],
-            ["startup", "开机设置", Settings2],
+            ["startup", "设置", Settings2],
             ["results", "标定记录", FileText],
           ] as const
         ).map(([key, label, Icon]) => (
@@ -965,30 +1035,6 @@ function App() {
                     <strong>200 Hz</strong>
                   </div>
                 </div>
-                <label className="field">
-                  <span>自动曝光上限 <small>µs</small></span>
-                  <input type="number" min="1" max="50000" step="1"
-                    value={exposureDraft}
-                    disabled={!connected || !!busy || preview || state.vio?.state !== "stopped"}
-                    onChange={(event) => setExposureDraft(event.target.value)} />
-                  <small>设备上的统一设置，预览、录制和 VIO 下次启动时生效。当前默认 500 µs。</small>
-                  {exposureError && <small className="inline-error">{exposureError}</small>}
-                  <div className="camera-setting-action">
-                    <span>{exposureSaved === null ? "设备设置未读取" :
-                      `${exposureSource === "default" ? "设备默认" : "设备已保存"} ${exposureSaved} µs`}
-                      {recorder?.exposure_max_us ? ` · 当前采集 ${recorder.exposure_max_us} µs` : ""}</span>
-                    <button className="button light" type="button"
-                      disabled={!connected || !!busy || preview || state.vio?.state !== "stopped" ||
-                        !Number.isInteger(Number(exposureDraft)) || Number(exposureDraft) < 1 ||
-                        Number(exposureDraft) > 50000 || Number(exposureDraft) === exposureSaved}
-                      onClick={() => action("camera-settings", async () => {
-                        const result = await api("/camera/settings", { exposure_max_us: Number(exposureDraft) });
-                        setExposureSaved(result.exposure_max_us);
-                        setExposureSource("file");
-                        setExposureError("");
-                      })}>保存</button>
-                  </div>
-                </label>
                 <label className="field">
                   <span>
                     录制时长 <small>秒，0 表示手动停止</small>
@@ -1313,12 +1359,36 @@ function App() {
           )}
         </>
       ) : tab === "startup" ? (
-        <div className="startup-panels" key={connected ? state.device.host : "disconnected"}>
-          <StartupPanel connected={connected} blocked={deviceReconnecting || state.light_meter?.state === "running"} onBusy={setStartupBusy}>
+        <div className="startup-panels" key={connected ? `${state.device.board}/${state.device.host}` : "disconnected"}>
+          <StartupPanel connected={connected}
+            blocked={deviceReconnecting || busy === "reboot" || state.light_meter?.state === "running"} onBusy={setStartupBusy}>
             <LightMeter connected={connected} host={state.device.host}
             disabled={startupBusy || Boolean(state.recorder) || Boolean(busy) ||
               Boolean(state.vio && !["stopped", "disconnected"].includes(state.vio.state))} />
           </StartupPanel>
+          <CameraSettingsPanel connected={connected} blocked={deviceReconnecting || busy === "reboot" || startupBusy}
+            activeExposure={recorder?.exposure_max_us} />
+          <section className="panel startup-panel">
+            <div className="panel-heading"><h2>设备</h2></div>
+            <div className="vio-panel-footer">
+              <button type="button" className="button secondary"
+                disabled={!connected || deviceReconnecting || !!busy || startupBusy || recordingBusy ||
+                  transferRunning || state.light_meter?.state === "running" || state.vio_transfer?.status === "running"}
+                onClick={() => {
+                  if (!window.confirm("重启设备？当前预览、UVC 和 VIO 会中断。")) return;
+                  setRebootedHost("");
+                  action("reboot", async () => {
+                    await api("/device/reboot");
+                    setRebootedHost(state.device.host ?? "");
+                  });
+                }}>
+                {busy === "reboot" ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}
+                {busy === "reboot" ? "等待设备重新连接…" : "重启设备"}
+              </button>
+              {connected && rebootedHost && rebootedHost === state.device.host &&
+                <p className="field-hint" role="status">设备已重启并重新连接。</p>}
+            </div>
+          </section>
         </div>
       ) : tab === "vio" ? (
         <>
