@@ -492,7 +492,7 @@ function CameraSettingsPanel({ connected, blocked, activeExposure }:
               <input type="number" min="1" max="50000" step="1" required
                 value={exposure} disabled={disabled} onChange={(event) => setExposure(event.target.value)} />
               <small>{saved.source === "default" ? "设备默认" : "设备已保存"} {saved.exposure_max_us} µs
-                {activeExposure ? ` · 当前采集 ${activeExposure} µs` : ""}。适用于预览、录制和 VIO。</small>
+                {activeExposure ? ` · 当前采集 ${activeExposure} µs` : ""}。适用于预览、录制、VIO 和 180/210 fps UVC。</small>
             </label>
             <div className="camera-orientation">
               <label><input type="checkbox" checked={leftInverted} disabled={disabled}
