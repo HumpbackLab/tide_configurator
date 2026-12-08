@@ -76,6 +76,32 @@ def test_package_must_match_board_and_reject_unsafe_entries(tmp_path):
         validate_package(path, load_board('tidesense'))
 
 
+def test_nano_release_requires_armv7_camera_ros2_and_calibration(tmp_path):
+    payload = {f'openvins/{name}': b'' for name in (
+        'run-board.sh', 'config/estimator_config.yaml', 'config/kalibr_imu_chain.yaml',
+        'config/kalibr_imucam_chain.yaml', 'live/bin/openvins-camera-worker',
+        'live/libexec/tidesense-nano/load-mpp', 'live/share/tidesense-nano/ov9281-1280x800.regs',
+        'ros2/run-publisher.sh', 'ros2/pose-publisher', 'ros2/lib/ld-linux-armhf.so.3', 'SHA256SUMS')}
+    program = 'openvins/bin/openvins_mono_fp32_live'
+    elf = bytearray(64)
+    elf[:6] = b'\x7fELF\x01\x01'
+    struct.pack_into('<H', elf, 18, 40)
+    for name in (program, 'openvins/live/bin/openvins-camera-worker',
+                 'openvins/ros2/pose-publisher', 'openvins/ros2/lib/ld-linux-armhf.so.3'):
+        payload[name] = bytes(elf)
+    path = tmp_path / 'release.tar'
+    path.write_bytes(archive(payload))
+    assert validate_package(path, load_board('tidesense_nano')) == 'tar'
+    payload[program] = release()[f'{ROOT}/bin/schurvins_stereo']
+    path.write_bytes(archive(payload))
+    with pytest.raises(ValueError, match='ARMv7'):
+        validate_package(path, load_board('tidesense_nano'))
+    del payload['openvins/config/kalibr_imucam_chain.yaml']
+    path.write_bytes(archive(payload))
+    with pytest.raises(ValueError, match='缺少'):
+        validate_package(path, load_board('tidesense_nano'))
+
+
 def test_upload_and_vio_controls_are_separate_from_recording(tmp_path):
     with TestClient(create_app(tmp_path / 'workspace')) as client:
         state = client.app.state.console
