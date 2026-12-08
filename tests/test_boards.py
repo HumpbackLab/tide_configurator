@@ -6,10 +6,19 @@ from tide_configurator.device import Device
 
 def test_tidesense_programs_are_device_paths(tmp_path):
     board = load_board('tidesense')
-    assert [item.id for item in list_boards()] == ['tidesense']
+    assert [item.id for item in list_boards()] == ['tidesense', 'tidesense_nano']
     assert board.recorder == '/mnt/data/tidesense-dataset/bin/tidesense_record'
     assert board.vio == '/mnt/data/schurvins-gcc11-native-dds/run.sh'
     assert Device(tmp_path).recorder_path == board.recorder
+
+
+def test_nano_uses_arm32_and_openvins_on_the_sd_card():
+    board = load_board('tidesense_nano')
+    assert board.architecture == 'armv7l'
+    assert board.default_host == '192.168.123.98'
+    assert board.camera_count == 1
+    assert board.vio == '/run/tidesense-openvins-sd/openvins/run-board.sh'
+    assert board.vio_config.endswith('/openvins/config/estimator_config.yaml')
 
 
 def test_board_selection_and_invalid_paths(tmp_path):

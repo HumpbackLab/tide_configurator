@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-TideConfigurator 是运行在电脑上的 TideSense 配置工具。通过浏览器连接设备，完成相机与 IMU 数据录制、标定，以及 SchurVINS 的部署和运行管理。当前支持 SG2002 双目 TideSense。
+TideConfigurator 是运行在电脑上的 TideSense 配置工具。SG2002 双目版支持预览、录制、标定和 SchurVINS 管理。Hi3516CV610 Nano 支持 SSH 硬件状态检查、单目预览和 OpenVINS 管理。
 
 ## 功能
 
@@ -21,8 +21,8 @@ TideConfigurator 是运行在电脑上的 TideSense 配置工具。通过浏览�
 ## 准备
 
 - 电脑：Linux、Python 3.10+、Node.js 22.12+；VIO 实时轨迹还需要 ROS 2 和 `rclpy`；运行标定还需要 Podman。
-- 设备：已安装新版 `tidesense_record`，可通过 SSH 连接。浏览器需要能访问设备，以查看预览和下载录制。
-- 部署 VIO 需要 SchurVINS 发布包；运行 VIO 需要设备上已安装 SchurVINS。
+- 设备：已启用 SSH。双目版的预览和录制需要新版 `tidesense_record`。浏览器需要能直接访问设备的预览和下载服务。
+- 部署 VIO 使用对应板型的发布包。双目版使用 SchurVINS，Nano 使用 ARMv7 OpenVINS。
 
 TideConfigurator 自带标定代码，运行时不需要 SG2002 SDK。设备程序路径在 [`boards/tidesense/board.conf`](boards/tidesense/board.conf) 中配置。
 
@@ -47,7 +47,28 @@ SSH 主机密钥与运行配置器的用户共用 `~/.ssh/known_hosts`；首次�
 ./calibration/environment/build.sh
 ```
 
-## 使用
+## TideSense Nano
+
+在连接窗口选择 **TideSense Nano**，默认地址为 `192.168.123.98`。连接后可查看内核版本、NOR 根文件系统可用空间、OV9281 驱动绑定状态和 LSM6DSO 的 IIO 设备。刷入支持 SSH 的 Nano 固件后即可使用这些检查。
+
+1280×800 单目预览使用 Nano SDK 的 `preview` 目标生成的 `/usr/bin/tidesense_record`。安装板端包后可在网页启动和停止预览，界面会显示安装状态。程序复用现有 SSH 会话和 MJPEG 协议。
+
+- `--session --socket PATH --http-token TOKEN --width 1280 --height 800` 创建会话。
+- `--relay PATH` 转发换行分隔的 JSON 命令。`status` 返回 `ok`、`state: "preview"` 和 `preview_port`，收到帧后附上 `sequence`、`width`、`height` 和 `camera_mask: 1`。`close` 结束会话并释放相机。
+- `GET /<TOKEN>/stream.mjpg` 提供单目 MJPEG 流，允许浏览器跨源加载。
+
+Nano 的“VIO 部署”页可上传、启动和停止实时 OpenVINS，并订阅原生 ROS 2 位姿和跟踪状态。启动时会关闭单目预览以释放相机。Nano 内核需支持 LSM6DSO IIO 和 IMU 触发的 FSIN。
+
+先按 Nano SDK 的 OpenVINS README 构建实时 `bundle/` 和 `ros2/`。准备当前 Nano 的 OpenVINS 标定目录，包含 `estimator_config.yaml`、`kalibr_imucam_chain.yaml` 和 `kalibr_imu_chain.yaml`。可在目录内放入 `camera.conf` 来设定曝光和图像方向。生成并上传发布包。
+
+```sh
+bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
+    /path/to/nano-calibration /path/to/nano-openvins.tar.gz
+```
+
+板端 SD 卡须挂载在 `/run/tidesense-openvins-sd`，安装和运行日志都在该卡的 `openvins/` 下。重新部署会安装发布包内的标定并备份原安装目录。查看实时轨迹时，需要在电脑端加载 ROS 2 环境。数据录制、网页标定和开机设置适用于双目版。
+
+## 双目版使用
 
 1. 连接设备，启动预览。在“数据录制”页录制并取回数据，也可以从已有录制记录进入标定。
 2. 标定时，在屏幕上显示 AprilGrid，用尺测量左右最外侧黑色小方块的**外缘间距**并填入页面。录制期间保持标定板显示尺寸不变，移动设备获取不同距离和角度的图像。
@@ -85,7 +106,7 @@ VIO 页面启动按钮旁的“发送双目图像”开关默认开启。开启�
 
 ## 板型配置
 
-`boards/<板型>/board.conf` 定义设备地址、录制器、VIO 程序和配置文件等路径；其中的程序和数据路径均指**设备上的路径**。当前仅提供 `boards/tidesense/`，其中也包含 VIO 的部署、启动和停止脚本。
+`boards/<板型>/board.conf` 定义设备地址、相机数量和设备端程序路径。`boards/tidesense/` 包含双目版的 VIO 脚本，`boards/tidesense_nano/` 包含 Nano 配置。
 
 可用环境变量：
 

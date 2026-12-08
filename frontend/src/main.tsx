@@ -4,6 +4,7 @@ import {
   Activity,
   ArrowDownToLine,
   ArrowRight,
+  Camera,
   ChevronDown,
   CircleHelp,
   Download,
@@ -96,9 +97,12 @@ type Snapshot = {
     board?: string;
     host?: string;
     kernel?: string;
+    architecture?: string;
     model?: string;
     free_bytes?: number;
     fingerprint?: string;
+    camera_count?: number;
+    nano?: { preview_service: boolean; sensor_bound: boolean; accelerometer: boolean; gyroscope: boolean };
   };
   recorder?: {
     state: string;
@@ -123,7 +127,7 @@ type Snapshot = {
     TransferProgress
   >;
 };
-type Board = { id: string; model: string; default_host: string };
+type Board = { id: string; model: string; default_host: string; camera_count: number };
 const startupProfiles = {
   "800p60": "1280×800 @60 fps",
   "400p40": "640×400 @40 fps",
@@ -226,9 +230,12 @@ async function api(path: string, body?: unknown, method: "GET" | "POST" | "DELET
   return result;
 }
 
-function StereoView({ url, frame }: { url?: string; frame?: Snapshot["frame"] }) {
+function CameraView({ url, frame, cameraCount }: {
+  url?: string; frame?: Snapshot["frame"]; cameraCount: number;
+}) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const names = cameraCount === 1 ? ["OV9281"] : ["左目", "右目"];
   useEffect(() => { setFailed(false); setAttempt(0); }, [url]);
   useEffect(() => {
     if (!failed || !url) return;
@@ -236,23 +243,23 @@ function StereoView({ url, frame }: { url?: string; frame?: Snapshot["frame"] })
     return () => clearTimeout(timer);
   }, [failed, url]);
   return (
-    <div className="camera-view stereo-view" style={{ aspectRatio: frame ? `${2 * frame.width} / ${frame.height}` : "3.2" }}>
-      {[0, 1].map((index) => <div key={index} className={`camera-label stereo-label-${index}`}>
-        <span className="tiny-dot" />CAM {index}<span className="camera-name">{index === 0 ? "左目" : "右目"}</span>
+    <div className="camera-view mjpeg-view" style={{ aspectRatio: frame ? `${cameraCount * frame.width} / ${frame.height}` : 1.6 * cameraCount }}>
+      {names.map((name, index) => <div key={name} className={`camera-label stereo-label-${index}`}>
+        <span className="tiny-dot" />CAM {index}<span className="camera-name">{name}</span>
       </div>)}
-      {url && !failed ? <img key={attempt} src={url} crossOrigin="anonymous" alt="双目实时画面" onError={() => setFailed(true)} /> :
+      {url && !failed ? <img key={attempt} src={url} crossOrigin="anonymous" alt="相机实时画面" onError={() => setFailed(true)} /> :
         <div className="camera-empty"><Target size={28} strokeWidth={1} />
           <p>{failed ? "预览连接中断" : "等待相机画面"}</p>
-          <small>{failed ? "正在重新连接，可继续控制录制" : "连接设备并启动预览"}</small>
+          <small>{failed ? "正在重新连接" : "连接设备并启动预览"}</small>
         </div>}
-      {url && !failed && frame && [0, 1].map((index) =>
+      {cameraCount === 2 && url && !failed && frame && [0, 1].map((index) =>
         !((frame.camera_mask ?? 3) & (1 << index)) &&
         <div key={index} className={`camera-unavailable camera-unavailable-${index}`} role="status">
           <Target size={24} strokeWidth={1} />
           <span>{index === 0 ? "左目无图" : "右目无图"}</span>
           <small>另一侧继续预览</small>
         </div>)}
-      <div className="camera-footer"><span>{frame ? `${frame.width} × ${frame.height} / 目 · MONO8` : "OV9281 · MONO8"}</span></div>
+      <div className="camera-footer"><span>{frame ? `${frame.width} × ${frame.height}${cameraCount === 2 ? " / 目" : ""} · MONO8` : "OV9281 · MONO8"}</span></div>
     </div>
   );
 }
@@ -526,12 +533,18 @@ function App() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [boards, setBoards] = useState<Board[]>([]);
   const [board, setBoard] = useState("tidesense");
+  const selectedBoard = boards.find((item) => item.id === board);
+  const cameraCount = (state.device.connected ? state.device.camera_count : selectedBoard?.camera_count) ?? 2;
+  const singleCamera = cameraCount === 1;
+  const previewName = singleCamera ? "单目预览" : "双目预览";
   const [host, setHost] = useState("192.168.123.99");
   const [username, setUsername] = useState("root");
   const [password, setPassword] = useState("");
   const [vioPackage, setVioPackage] = useState<File | null>(null);
   const [vioUploadPercent, setVioUploadPercent] = useState(0);
   const [vioImages, setVioImages] = useState(true);
+  const sendVioImages = !singleCamera && vioImages;
+  const vioProgram = singleCamera ? "OpenVINS" : "SchurVINS";
   const vioPackageInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState("");
   const [startupBusy, setStartupBusy] = useState(false);
@@ -599,24 +612,27 @@ function App() {
     };
   }, [logId]);
   useEffect(() => {
-    if (state.frame) {
+    if (state.frame && !singleCamera) {
       setResolution(`${state.frame.width}x${state.frame.height}`);
     }
-  }, [state.frame?.width, state.frame?.height]);
+  }, [state.frame?.width, state.frame?.height, singleCamera]);
   useEffect(() => {
-    if (!connected || deviceReconnecting || (tab !== "vio" && tab !== "results")) return;
+    if (!connected || deviceReconnecting || (tab !== "vio" && (singleCamera || tab !== "results"))) return;
     const refresh = () => fetch("/api/vio/status").catch(() => {});
     refresh();
     const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
-  }, [connected, deviceReconnecting, tab]);
+  }, [connected, deviceReconnecting, tab, singleCamera]);
+  useEffect(() => {
+    if (singleCamera && tab !== "calibration" && tab !== "vio") setTab("calibration");
+  }, [singleCamera, tab]);
   const recorder = state.recorder;
   const recording = recorder?.state === "recording";
   const recordingBusy =
     !!recorder &&
     ["preparing", "recording", "finalizing"].includes(recorder.state);
   const preview = !!recorder;
-  const partialPreview = preview && !!state.frame && (state.frame.camera_mask ?? 3) !== 3;
+  const partialPreview = !singleCamera && preview && !!state.frame && (state.frame.camera_mask ?? 3) !== 3;
   const candidates = state.captures.filter((c) => c.status === "complete");
   const selected = candidates.find((c) => c.id === captureId) || candidates[0];
   const jobRunning = state.jobs.some((j) => j.status === "running");
@@ -712,7 +728,7 @@ function App() {
       <div className="panel-heading">
         <div>
           <p className="eyebrow">LIVE VIEW</p>
-          <h2>双目预览</h2>
+          <h2>{previewName}</h2>
         </div>
         <div className="heading-actions">
           <button
@@ -725,14 +741,14 @@ function App() {
         </div>
       </div>
       <div className="camera-pair">
-        <StereoView url={expanded ? undefined : state.preview_url} frame={state.frame} />
+        <CameraView url={expanded ? undefined : state.preview_url} frame={state.frame} cameraCount={cameraCount} />
       </div>
       <div className="preview-status">
         <span className={`live-indicator ${preview ? "active" : ""}`} />
         {partialPreview ? "单目预览 · 双目恢复后可录制" : preview ? "实时预览" : "预览未启动"}
         <span className="preview-divider" />
         <span>原始图像方向</span>
-        <span className="push-right">
+        {!singleCamera && <span className="push-right">
           {recording ? (
             <>
               <span className="record-dot" /> REC {formatTime(recorder.elapsed)}
@@ -740,8 +756,25 @@ function App() {
           ) : (
             "预览采样目标 5 Hz"
           )}
-        </span>
+        </span>}
       </div>
+      {singleCamera && <div className="vio-panel-footer">
+        <button className="button secondary" disabled={!connected || !!busy || (!preview &&
+          (!state.device.nano?.preview_service || ["running", "external"].includes(state.vio?.state || "")))}
+          onClick={() => preview
+            ? action("close-preview", () => api("/preview", undefined, "DELETE"))
+            : action("preview", () => api("/preview", { width: 1280, height: 800 }))}>
+          {preview ? <Square size={15} /> : <Play size={16} />}
+          {preview ? "停止预览" : "启动预览"}
+        </button>
+        <button className="button light" disabled={!connected || !!busy}
+          onClick={() => action("nano-status", () => api("/device/nano-status", undefined, "GET"))}>
+          刷新设备状态
+        </button>
+        {connected && !state.device.nano?.preview_service && <p className="field-hint" role="status">
+          设备未安装单目预览服务
+        </p>}
+      </div>}
     </section>
   );
   return (
@@ -762,10 +795,10 @@ function App() {
             <i />
             {online ? "本地服务就绪" : "连接本地服务…"}
           </span>
-          <button className="text-link" onClick={() => setTab("calibration")}>
+          {!singleCamera && <button className="text-link" onClick={() => setTab("calibration")}>
             <Grid2X2 size={15} />
             标定板
-          </button>
+          </button>}
         </div>
       </header>
       <section className="device-card">
@@ -778,31 +811,33 @@ function App() {
               {busy === "reboot" ? "正在重启设备" :
                 deviceReconnecting ? "正在切换设备" : connected ? "CONNECTED DEVICE" : "DEVICE CONNECTION"}
             </p>
-            <h2>{connected ? state.device.model : `连接你的 ${boards.find((item) => item.id === board)?.model || "TideSense"}`}</h2>
+            <h2>{connected ? state.device.model : `连接你的 ${selectedBoard?.model || "TideSense"}`}</h2>
             <p className="mono muted">
               {connected
-                ? `${state.device.host} · ${state.device.kernel}`
+                ? [state.device.host, state.device.kernel, singleCamera ? state.device.architecture : null].filter(Boolean).join(" · ")
                 : "通过局域网连接设备，开始预览与采集"}
             </p>
           </div>
         </div>
         <div className="device-meta">
           <div>
-            <span>图像 / 同步</span>
+            <span>{singleCamera ? "OV9281" : "图像 / 同步"}</span>
             <strong>
               {preview && state.frame
                 ? `${state.frame.width} × ${state.frame.height}`
                 : "—"}
-              <small>{preview ? "硬件同步 · 约 20 Hz" : "等待设备采集"}</small>
+              <small>{singleCamera
+                ? (connected ? (state.device.nano?.sensor_bound ? "驱动已绑定" : "驱动未绑定") : "单目相机")
+                : (preview ? "硬件同步 · 约 20 Hz" : "等待设备采集")}</small>
             </strong>
           </div>
           <div>
             <span>连接时可用空间</span>
             <strong>
               {connected ? size(state.device.free_bytes) : "—"}
-              <small>
-                {preview ? "SC7U22 · 200 Hz" : "图像与 IMU 同步采集"}
-              </small>
+              <small>{singleCamera
+                ? (connected ? `LSM6DSO · 加速度计${state.device.nano?.accelerometer ? "已识别" : "未识别"} · 陀螺仪${state.device.nano?.gyroscope ? "已识别" : "未识别"}` : "LSM6DSO")
+                : (preview ? "SC7U22 · 200 Hz" : "图像与 IMU 同步采集")}</small>
             </strong>
           </div>
         </div>
@@ -834,7 +869,10 @@ function App() {
       </section>
       <nav className="tabs" aria-label="主要功能">
         {(
-          [
+          singleCamera ? [
+            ["calibration", "单目预览", Camera],
+            ["vio", "VIO 部署", Activity],
+          ] as const : [
             ["calibration", "相机标定", Target],
             ["dataset", "数据录制", FolderOpen],
             ["vio", "VIO 部署", Activity],
@@ -869,7 +907,7 @@ function App() {
           </button>
         </div>
       )}
-      {tab === "calibration" || tab === "dataset" ? (
+      {singleCamera && tab !== "vio" ? previewPanel : tab === "calibration" || tab === "dataset" ? (
         <>
           <div className="page-heading">
             <div>
@@ -1395,8 +1433,8 @@ function App() {
           <div className="page-heading">
             <div>
               <p className="eyebrow">VIO RUNTIME</p>
-              <h2>部署并运行 SchurVINS</h2>
-              <p>部署 SchurVINS，查看 ROS 2 实时轨迹与设备 CPU 占用率。</p>
+              <h2>部署并运行 {vioProgram}</h2>
+              <p>查看 ROS 2 实时轨迹与设备 CPU 占用率。</p>
             </div>
           </div>
           <React.Suspense fallback={<section className="panel vio-trajectory-panel vio-trajectory-loading">正在载入轨迹视图…</section>}>
@@ -1420,12 +1458,12 @@ function App() {
                   <div><span>运行日志</span><code>{state.vio?.log || "连接设备后显示"}</code></div>
                 </div>
                 <p className="field-hint">启动前会关闭相机预览；录制和数据取回完成后才能启动 VIO。</p>
-                <p className="field-hint">“发送双目图像”开启时，同时发布左右目 JPEG 压缩图像，质量 {VIO_IMAGE_QUALITY}（编码器将 50 保留给自定义量化表）；关闭时只发布位姿和跟踪状态。</p>
+                {!singleCamera && <p className="field-hint">“发送双目图像”开启时，同时发布左右目 JPEG 压缩图像，质量 {VIO_IMAGE_QUALITY}（编码器将 50 保留给自定义量化表）；关闭时只发布位姿和跟踪状态。</p>}
                 {state.vio?.state === "stopped" && state.vio.last_error &&
                   <p className="field-hint inline-error">上次退出：{state.vio.last_error}</p>}
               </div>
               <div className="vio-panel-footer">
-                <label className={`vio-image-toggle ${!connected || !!busy || state.vio?.state !== "stopped" ? "disabled" : ""}`}>
+                {!singleCamera && <label className={`vio-image-toggle ${!connected || !!busy || state.vio?.state !== "stopped" ? "disabled" : ""}`}>
                   <input type="checkbox" checked={vioImages} onChange={(event) => setVioImages(event.target.checked)}
                     disabled={!connected || !!busy || state.vio?.state !== "stopped"} />
                   <span className="vio-switch" aria-hidden="true" />
@@ -1433,11 +1471,11 @@ function App() {
                     <strong>发送双目图像</strong>
                     <small>JPEG 质量 {VIO_IMAGE_QUALITY}</small>
                   </span>
-                </label>
+                </label>}
                 <button className="button primary" disabled={!connected || !!busy || recordingBusy || transferRunning || state.vio?.state !== "stopped"}
-                  onClick={() => action("vio-start", () => api("/vio/start", { images: vioImages, jpeg_quality: VIO_IMAGE_QUALITY }))}>
+                  onClick={() => action("vio-start", () => api("/vio/start", { images: sendVioImages, jpeg_quality: VIO_IMAGE_QUALITY }))}>
                   {busy === "vio-start" ? <LoaderCircle className="spin" size={16} /> : <Play size={16} />}
-                  {vioImages ? "启动 VIO 并发送图像" : "启动 VIO"}
+                  {sendVioImages ? "启动 VIO 并发送图像" : "启动 VIO"}
                 </button>
                 <button className="button light" disabled={!connected || !!busy || !["running", "external"].includes(state.vio?.state || "")}
                   onClick={() => action("vio-stop", () => api("/vio/stop"))}>
@@ -1451,7 +1489,9 @@ function App() {
                 <div><p className="eyebrow">INSTALL PACKAGE</p><h3>上传部署</h3></div>
               </div>
               <div className="vio-panel-body">
-                <p className="vio-description">选择当前板型的 SchurVINS 发布包。安装前会校验文件，保留设备上的标定配置，并备份旧程序。</p>
+                <p className="vio-description">{singleCamera
+                  ? "选择包含 Nano 相机和 IMU 标定的 ARMv7 OpenVINS 发布包。安装会校验文件并备份旧版本。"
+                  : "选择当前板型的 SchurVINS 发布包。安装前会校验文件，保留设备上的标定配置，并备份旧程序。"}</p>
                 <label className={`file-upload vio-file-upload ${!connected || !!busy ? "disabled" : ""}`}>
                   <input ref={vioPackageInput} type="file" accept=".tar,.tar.gz,.tgz" disabled={!connected || !!busy}
                     onChange={(event) => setVioPackage(event.target.files?.[0] || null)} />
@@ -1813,11 +1853,11 @@ function App() {
             className="expanded-preview"
             role="dialog"
             aria-modal="true"
-            aria-label="双目预览"
+            aria-label={previewName}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-heading">
-              <h3>双目实时预览</h3>
+              <h3>{previewName}</h3>
               <button
                 className="icon-button"
                 aria-label="关闭放大预览"
@@ -1827,7 +1867,7 @@ function App() {
               </button>
             </div>
             <div className="camera-pair">
-              <StereoView url={state.preview_url} frame={state.frame} />
+              <CameraView url={state.preview_url} frame={state.frame} cameraCount={cameraCount} />
             </div>
           </section>
         </div>

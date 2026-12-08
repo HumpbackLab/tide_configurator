@@ -3,8 +3,8 @@
 [简体中文](README.md) | English
 
 TideConfigurator is a TideSense configuration tool that runs on your computer.
-Connect to the device through a browser to record camera and IMU data, run calibration,
-and deploy and manage SchurVINS. It currently supports SG2002 stereo TideSense devices.
+Stereo TideSense (SG2002) supports preview, recording, calibration, and SchurVINS management.
+TideSense Nano (Hi3516CV610) supports SSH hardware status, single-camera preview, and OpenVINS management.
 
 ## Features
 
@@ -20,8 +20,9 @@ and deploy and manage SchurVINS. It currently supports SG2002 stereo TideSense d
 ## Requirements
 
 - Computer: Linux, Python 3.10+, and Node.js 22.12+. Live VIO trajectories also require ROS 2 and `rclpy`; calibration requires Podman.
-- Device: a recent version of `tidesense_record`, accessible over SSH. The browser must be able to reach the device for preview and recording downloads.
-- Deploying VIO requires a SchurVINS release package; running VIO requires SchurVINS to be installed on the device.
+- Device: SSH enabled. Stereo preview and recording require a recent `tidesense_record`.
+  The browser must be able to reach the device for preview and recording downloads.
+- Deploy VIO with the matching release package. The stereo board uses SchurVINS and the Nano uses ARMv7 OpenVINS.
 
 TideConfigurator includes its own calibration code and does not require the SG2002 SDK at runtime.
 Device program paths are configured in [`boards/tidesense/board.conf`](boards/tidesense/board.conf).
@@ -53,7 +54,34 @@ development server or running only the API. Before running calibration for the f
 ./calibration/environment/build.sh
 ```
 
-## Usage
+## TideSense Nano
+
+Select **TideSense Nano** in the connection dialog. The default address is `192.168.123.98`.
+An SSH-enabled Nano firmware can report its kernel version, free space on the NOR root filesystem,
+OV9281 driver binding, and LSM6DSO IIO device status.
+
+The Nano SDK's `preview` target builds `/usr/bin/tidesense_record` for 1280×800 single-camera preview.
+Once the board package is installed, use the configurator to start and stop preview. It shows the
+installation status and uses the existing SSH session and MJPEG protocol.
+
+- `--session --socket PATH --http-token TOKEN --width 1280 --height 800` starts a session.
+- `--relay PATH` forwards newline-delimited JSON commands. `status` returns `ok`, `state: "preview"`,
+  and `preview_port`. Once a frame arrives, status also includes `sequence`, `width`, `height`, and
+  `camera_mask: 1`. `close` stops the session and releases the camera.
+- `GET /<TOKEN>/stream.mjpg` serves the single-camera MJPEG stream with browser CORS support.
+
+Use the Nano VIO page to deploy, start, and stop live OpenVINS and subscribe to the native ROS 2 pose and tracking topics. Starting VIO closes camera preview. The Nano kernel needs LSM6DSO IIO and IMU-triggered FSIN support.
+
+Build the live `bundle/` and `ros2/` runtime following the Nano SDK's OpenVINS README. Prepare a Nano calibration directory with `estimator_config.yaml`, `kalibr_imucam_chain.yaml`, and `kalibr_imu_chain.yaml`. An optional `camera.conf` sets exposure and image orientation. Build the release package and upload it from the VIO page.
+
+```sh
+bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
+    /path/to/nano-calibration /path/to/nano-openvins.tar.gz
+```
+
+Mount the Nano's SD card at `/run/tidesense-openvins-sd`. The installed release and runtime logs go under `openvins/` on that card. Redeployment installs the calibration in the uploaded package and backs up the previous release. Load the host's ROS 2 environment to view the live trajectory. Recording, web calibration, and startup settings are available for the stereo board.
+
+## Stereo usage
 
 1. Connect to the device and start preview. Record and download data on the data recording page, or start calibration from an existing recording.
 2. For calibration, display the AprilGrid on screen. Measure the **distance between the outer edges** of the leftmost and rightmost black squares with a ruler and enter it on the page. Keep the displayed target size unchanged during recording, and move the device to capture images at different distances and angles.
@@ -111,9 +139,8 @@ VIO calibration must match the image orientation. The board configuration specif
 
 ## Board configuration
 
-`boards/<board-type>/board.conf` defines the device address and paths for the recorder, VIO program,
-configuration files, and other resources. Program and data paths in this file refer to **paths on the device**.
-Currently, only `boards/tidesense/` is provided; it also includes scripts to deploy, start, and stop VIO.
+`boards/<board-type>/board.conf` defines the device address, camera count, and device-side program paths.
+`boards/tidesense/` contains the stereo VIO scripts, and `boards/tidesense_nano/` contains the Nano profile.
 
 Available environment variables:
 

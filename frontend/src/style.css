@@ -1943,12 +1943,10 @@ html {
   }
 }
 
-/* A single MJPEG element keeps both eyes in one HTTP stream. */
-.camera-pair > .stereo-view { grid-column: 1 / -1; }
-.camera-view.stereo-view { aspect-ratio: 3.2; }
-.stereo-view img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.stereo-view .stereo-label-1 { left: calc(50% + 12px); }
-.stereo-view .camera-empty { height: 100%; }
+.camera-pair > .mjpeg-view { grid-column: 1 / -1; }
+.mjpeg-view img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.mjpeg-view .stereo-label-1 { left: calc(50% + 12px); }
+.mjpeg-view .camera-empty { height: 100%; }
 .camera-unavailable { position: absolute; inset: 0 auto 0 0; width: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #999; background: #101317; pointer-events: none; }
 .camera-unavailable-1 { left: 50%; }
 .camera-unavailable small { font-size: 11px; }

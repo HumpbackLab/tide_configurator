@@ -18,7 +18,7 @@ from urllib.request import urlopen
 import yaml
 
 import paramiko
-from .boards import load_board
+from .boards import Board, load_board
 from .vio import validate_package
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,7 +45,16 @@ class Device:
     def recorder_path(self):
         return self.board.recorder
 
+    def require_stereo(self):
+        if self.board.camera_count != 2:
+            raise ValueError(f'{self.board.model} 不支持此双目功能')
+
+    def require_vio(self):
+        if self.board.vio is None:
+            raise ValueError(f'{self.board.model} 不支持 VIO')
+
     def _startup(self, *arguments):
+        self.require_stereo()
         if self.execute(['sh', '-c', 'if [ -x "$1" ]; then echo yes; fi', 'sh', STARTUP_SCRIPT]) != 'yes':
             raise RuntimeError('请先更新设备固件以启用开机设置')
         return self.execute([STARTUP_SCRIPT, *arguments])
@@ -56,6 +65,7 @@ class Device:
 
     def startup_settings_save(self, program, uvc_profile, vio_output):
         with self.lock:
+            self.require_stereo()
             host, device = self.ros_addresses()
             domain = os.environ.get('ROS_DOMAIN_ID', '0')
             return json.loads(self._startup('configure', program, uvc_profile, vio_output,
@@ -68,6 +78,7 @@ class Device:
 
     def camera_settings(self):
         with self.lock:
+            self.require_stereo()
             values, _ = self._read_camera_settings()
             return {'exposure_max_us': int(values.get('exposure_max_us', '500')),
                     'left_inverted': values.get('left_inverted') == '1',
@@ -119,6 +130,7 @@ class Device:
     def camera_settings_save(self, exposure_max_us: int,
                              left_inverted: bool | None = None, right_inverted: bool | None = None):
         with self.lock:
+            self.require_stereo()
             if type(exposure_max_us) is not int or not 1 <= exposure_max_us <= 50000:
                 raise ValueError('自动曝光上限必须在 1..50000 µs 之间')
             help_text = self.execute([self.recorder_path, '--help'])
@@ -160,6 +172,7 @@ class Device:
 
     @property
     def _uvc_script(self):
+        self.require_stereo()
         return self.board.data_dir.rstrip('/') + '/tidesense-uvc/run.sh'
 
     def uvc_phase_status(self):
@@ -185,6 +198,7 @@ class Device:
             return status
 
     def measure_light(self, identifier, progress=None):
+        self.require_stereo()
         if not re.fullmatch(r'[0-9a-f]{32}', identifier):
             raise ValueError('测光任务 ID 无效')
         with self.lock:
@@ -307,11 +321,16 @@ class Device:
                 output.channel.close()
 
     def _board_script(self, name, *arguments, timeout=30):
+        self.require_vio()
         if not self.client:
             raise RuntimeError('请先连接设备')
         if name not in {'vio-status.sh', 'vio-start.sh', 'vio-stop.sh',
                         'vio-deploy.sh', 'vio-apply.sh'}:
             raise ValueError('未知板级脚本')
+        nano_actions = {'vio-start.sh': 'start', 'vio-stop.sh': 'stop', 'vio-status.sh': 'status'}
+        if self.board.id == 'tidesense_nano' and name in nano_actions:
+            arguments = (nano_actions[name], *arguments)
+            name = 'vio-control.sh'
         script = (ROOT / 'boards' / self.board.id / name).read_bytes()
         client = self.client
         with self._ssh_deadline(client, timeout=timeout):
@@ -331,13 +350,16 @@ class Device:
 
     def vio_status(self):
         with self.lock:
+            if self.board.vio is None:
+                return {'state': 'unsupported'}
             output = self._board_script('vio-status.sh', self.board.vio)
             state, _, value = output.partition(' ')
             if state not in ('running', 'external', 'stopped'):
                 raise RuntimeError('设备返回了无效的 VIO 状态')
             result = dict(state=state, pid=int(value) if value.isdigit() else None,
                           path=self.board.vio, config=self.board.vio_config,
-                          log=self.board.vio_output + '/vio.log')
+                          log=self.board.vio_output + ('/configurator-live.log'
+                              if self.board.id == 'tidesense_nano' else '/vio.log'))
             try:
                 parts = self.execute(['sha256sum', self.board.vio_config]).split()
                 digest = parts[0] if parts else ''
@@ -349,7 +371,8 @@ class Device:
             if state == 'stopped':
                 try:
                     lines = self.execute(['tail', '-n', '40', result['log']]).splitlines()
-                    errors = [line.split('Error: ', 1)[1] for line in lines if 'Error: ' in line]
+                    prefix = 'Live OpenVINS: ' if self.board.id == 'tidesense_nano' else 'Error: '
+                    errors = [line.split(prefix, 1)[1] for line in lines if prefix in line]
                     if errors:
                         result['last_error'] = errors[-1]
                 except RuntimeError:
@@ -369,6 +392,8 @@ class Device:
                 raise ValueError('JPEG 质量必须在 0..99 之间')
             if jpeg_quality == 50:
                 raise ValueError('JPEG 质量 50 是编码器保留值，请使用 49 或 51')
+            if jpeg_quality and self.board.camera_count == 1:
+                raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
             if self.remote:
                 raise RuntimeError('启动 VIO 前请先关闭采集预览')
             if self.vio_status()['state'] != 'stopped':
@@ -405,7 +430,15 @@ class Device:
             if self.vio_status()['state'] != 'stopped':
                 raise RuntimeError('请先停止 VIO 再部署')
             format = validate_package(package, self.board)
-            stage = self.board.data_dir.rstrip('/') + '/.tide-configurator-vio-' + uuid.uuid4().hex[:12]
+            install = PurePosixPath(self.board.vio).parent
+            stage_root = self.board.data_dir.rstrip('/')
+            if self.board.id == 'tidesense_nano':
+                stage_root = str(install.parent)
+                try:
+                    self.execute(['mountpoint', '-q', stage_root])
+                except RuntimeError as exc:
+                    raise RuntimeError(f'请先挂载 Nano 的 SD 卡到 {stage_root}') from exc
+            stage = stage_root + '/.tide-configurator-vio-' + uuid.uuid4().hex[:12]
             archive = stage + '/package.tar' + ('.gz' if format == 'gz' else '')
             sftp = self.client.open_sftp()
             sftp.get_channel().settimeout(60)
@@ -425,10 +458,9 @@ class Device:
             progress('install', 0, 0)
             try:
                 output = self._board_script('vio-deploy.sh', archive,
-                                            str(PurePosixPath(self.board.vio).parent), stage,
-                                            format, timeout=120)
+                                            str(install), stage, format, timeout=120)
                 lines = output.splitlines()
-                return {'path': str(PurePosixPath(self.board.vio).parent),
+                return {'path': str(install),
                         'backup': next((line.removeprefix('backup ') for line in lines
                                         if line.startswith('backup ')), '')}
             except Exception:
@@ -446,6 +478,7 @@ class Device:
 
     def vio_apply(self, config: Path):
         with self.lock:
+            self.require_stereo()
             if self.vio_status()['state'] != 'stopped':
                 raise RuntimeError('请先停止 VIO 再应用标定配置')
             checksum = hashlib.sha256(config.read_bytes()).hexdigest()
@@ -484,6 +517,29 @@ class Device:
         with self.lock:
             self._close_session()
 
+    def _nano_status(self, board: Board):
+        # The bare SDK can report device status without any camera userspace.
+        result = self.execute(['sh', '-c', """
+            if [ -x "$1" ]; then echo preview_service; fi
+            if [ -L /sys/bus/i2c/devices/0-0070/driver ]; then echo sensor_bound; fi
+            for device in /sys/bus/iio/devices/iio:device*; do
+                case "$(cat "$device/name" 2>/dev/null)" in
+                    "$2"_accel) echo accelerometer ;;
+                    "$2"_gyro) echo gyroscope ;;
+                esac
+            done
+        """, 'sh', board.recorder, board.imu_name]).splitlines()
+        return {name: name in result for name in
+                ('preview_service', 'sensor_bound', 'accelerometer', 'gyroscope')}
+
+    def nano_status(self):
+        with self.lock:
+            if not self.info.get('connected') or self.board.id != 'tidesense_nano':
+                raise ValueError('请先连接 TideSense Nano')
+            status = self._nano_status(self.board)
+            self.info = {**self.info, 'nano': status}
+            return status
+
     def connect(self, host, port, username, password, board_id='tidesense'):
         with self.lock:
             if self.client:
@@ -506,12 +562,16 @@ class Device:
                 if architecture != board.architecture:
                     raise RuntimeError(f'板型 {board.id} 需要 {board.architecture}，设备报告 {architecture}')
                 disk = self.execute(['df', '-Pk', board.data_dir]).splitlines()[-1].split()
+                nano = self._nano_status(board) if board.id == 'tidesense_nano' else None
                 key = client.get_transport().get_remote_server_key()
+                info = dict(connected=True, host=host, port=port, username=username,
+                            board=board.id, model=board.model, architecture=architecture, kernel=kernel,
+                            camera_count=board.camera_count, free_bytes=int(disk[3]) * 1024,
+                            fingerprint='SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('='))
+                if nano is not None:
+                    info['nano'] = nano
                 self.board = board
-                self.info = dict(connected=True, host=host, port=port, username=username,
-                                 board=board.id, model=board.model, architecture=architecture, kernel=kernel,
-                                 free_bytes=int(disk[3]) * 1024,
-                                 fingerprint='SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('='))
+                self.info = info
                 self._connection = (host, port, username, password, board_id)
                 return self.info
             except Exception:
@@ -613,17 +673,21 @@ class Device:
             try:
                 arguments = [self.recorder_path, '--file-server' if files_only else '--session',
                              '--socket', remote + '/control.sock', '--http-token', self.http_token]
-                if not files_only:
+                if not files_only and self.board.camera_count == 2:
                     script = ('for n in /sys/bus/iio/devices/iio:device*; do '
                               '[ "$(cat "$n/name" 2>/dev/null)" = ' + shlex.quote(self.board.imu_name) + ' ] '
                               '&& printf "/dev/%s\\n" "${n##*/}" && exit 0; done; exit 1')
                     imu = self.execute(['sh', '-c', script])
                     if not imu.startswith('/dev/iio:device') or '\n' in imu:
                         raise RuntimeError(f'没有找到 {self.board.imu_name.upper()} IMU')
-                    arguments += ['--imu', imu, '--width', str(width), '--height', str(height)]
+                    arguments += ['--imu', imu]
+                if not files_only:
+                    arguments += ['--width', str(width), '--height', str(height)]
                 # Dropbear's non-login PATH omits /sbin, where SDK devmem lives.
-                command = shlex.join(['env', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin',
-                                      'TIDE_CAM_CONFIG_PATH=' + self.board.camera_settings] + arguments)
+                environment = ['env', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin']
+                if self.board.camera_count == 2:
+                    environment.append('TIDE_CAM_CONFIG_PATH=' + self.board.camera_settings)
+                command = shlex.join(environment + arguments)
                 self.daemon = self.client.get_transport().open_session()
                 self.daemon.exec_command('exec ' + command + ' > ' + shlex.quote(remote + '/session.log') + ' 2>&1')
                 deadline = time.monotonic() + 25
@@ -697,6 +761,7 @@ class Device:
 
     def delete_recording(self, path, recording_id):
         """Remove one identified recording, never a shared workspace or another capture."""
+        self.require_stereo()
         remote = PurePosixPath(path)
         data_dir = PurePosixPath(self.board.data_dir)
         if (not remote.is_absolute() or '..' in remote.parts or
@@ -758,6 +823,7 @@ class Device:
 
     def start(self, kind, output, seconds):
         with self.lock:
+            self.require_stereo()
             current = self.request({'command': 'status'})
             if current['state'] != 'preview':
                 raise RuntimeError('录制器正在录制或保存，请等待完成')
@@ -812,6 +878,7 @@ class Device:
                 sftp.close()
 
     def retrieve(self, remote, local, progress, expected_id=None):
+        self.require_stereo()
         client = self.client
         report = progress
         def progress(done, total):

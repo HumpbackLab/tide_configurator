@@ -264,6 +264,43 @@ def test_failed_camera_start_is_cleaned_up_and_can_retry(tmp_path):
     assert device.remote is not None
 
 
+def test_nano_connects_without_a_preview_service(tmp_path, monkeypatch):
+    client = MagicMock()
+    client.get_transport.return_value.get_remote_server_key.return_value.asbytes.return_value = b'host-key'
+    monkeypatch.setattr(paramiko, 'SSHClient', lambda: client)
+    monkeypatch.setattr('pathlib.Path.home', lambda: tmp_path)
+    device = Device(tmp_path)
+    device.execute = MagicMock(side_effect=[
+        '5.10.221', 'armv7l', '/dev/mtdblock3 8192 4096 4096 50% /',
+        'accelerometer\ngyroscope',
+    ])
+
+    info = device.connect('192.168.123.98', 22, 'root', 'test', 'tidesense_nano')
+
+    assert info['connected'] and info['board'] == 'tidesense_nano'
+    assert info['camera_count'] == 1 and info['free_bytes'] == 4096 * 1024
+    assert info['nano'] == dict(preview_service=False, sensor_bound=False, accelerometer=True, gyroscope=True)
+    assert device.execute.call_args_list[2].args == (['df', '-Pk', '/'],)
+
+
+def test_nano_launches_single_preview_without_an_imu_device(tmp_path):
+    device = Device(tmp_path, 'tidesense_nano')
+    device.client = MagicMock()
+    device.info = {'connected': True, 'host': '192.168.123.98'}
+    device.execute = MagicMock()
+    device.request = MagicMock(return_value={'state': 'preview', 'preview_port': 8123})
+
+    device.preview(1280, 800)
+
+    device.execute.assert_called_once_with(['test', '-x', device.recorder_path])
+    daemon = device.client.get_transport.return_value.open_session.return_value
+    command = daemon.exec_command.call_args.args[0]
+    assert '/usr/bin/tidesense_record --session' in command
+    assert '--width 1280 --height 800' in command
+    assert '--imu' not in command
+    assert device.preview_url.startswith('http://192.168.123.98:8123/')
+
+
 def test_missing_imu_releases_session_directory(tmp_path):
     device = Device(tmp_path)
     device.client = MagicMock()

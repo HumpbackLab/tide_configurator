@@ -12,6 +12,7 @@ import yaml
 
 from tide_calibration.recording import HEADER, MAGIC
 from tide_configurator.app import create_app, State
+from tide_configurator.boards import load_board
 from tide_configurator.jobs import Jobs
 from tide_configurator.device import Device
 
@@ -32,7 +33,9 @@ def capture(path):
 def test_local_origin_and_screen_target(tmp_path):
     with TestClient(create_app(tmp_path / 'workspace')) as client:
         assert client.get('/api/boards').json() == [
-            {'id': 'tidesense', 'model': 'TideSense', 'default_host': '192.168.123.99'}]
+            {'id': 'tidesense', 'model': 'TideSense', 'default_host': '192.168.123.99', 'camera_count': 2},
+            {'id': 'tidesense_nano', 'model': 'TideSense Nano', 'default_host': '192.168.123.98', 'camera_count': 1},
+        ]
         response = client.get('/api/state')
         assert response.status_code == 200
         assert not response.json()['device']['connected']
@@ -167,6 +170,38 @@ def test_import_is_readonly_persists_and_rejects_incomplete(tmp_path):
         (source / 'INCOMPLETE').touch()
         response = client.post('/api/captures/import', json={'path': str(source)})
         assert response.status_code == 400
+
+
+def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        device = client.app.state.console.device
+        device.board = load_board('tidesense_nano')
+        device.info = {'connected': True, 'board': device.board.id}
+        device.execute = MagicMock(return_value='sensor_bound\naccelerometer\ngyroscope')
+        assert client.get('/api/device/nano-status').json() == {
+            'preview_service': False, 'sensor_bound': True, 'accelerometer': True, 'gyroscope': True,
+        }
+        device.preview = MagicMock(return_value={'state': 'preview'})
+        device.close_session = MagicMock()
+        device.request = MagicMock(return_value={'state': 'preview', 'sequence': 1, 'width': 1280, 'height': 800})
+
+        device.vio_status = MagicMock(return_value={'state': 'stopped'})
+        assert client.get('/api/vio/status').json() == {'state': 'stopped'}
+        assert client.post('/api/vio/start', json={'images': True}).status_code == 400
+        device.close_session.assert_not_called()
+        assert client.get('/api/camera/settings').status_code == 400
+        assert client.post('/api/recordings', json={'kind': 'dataset'}).status_code == 400
+        assert client.post('/api/preview', json={'width': 640, 'height': 400}).status_code == 400
+        assert client.post('/api/preview', json={'width': 1280, 'height': 800}).status_code == 200
+        device.preview.assert_called_once_with(1280, 800)
+        with client.websocket_connect('/api/events') as socket:
+            frame = socket.receive_json()['frame']
+            if frame is None:
+                frame = socket.receive_json()['frame']
+            assert frame == {'sequence': 1, 'width': 1280, 'height': 800, 'camera_mask': 1}
+        assert client.delete('/api/preview').status_code == 200
+        device.close_session.assert_called_once_with()
+        assert client.get('/api/state').json()['frame'] is None
 
 
 def test_recording_path_and_status_are_forwarded_to_device(tmp_path):

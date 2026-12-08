@@ -323,9 +323,12 @@ class State:
                     await asyncio.sleep(max(0, interval-(asyncio.get_running_loop().time()-started)))
                     continue
                 self.recorder = message
-                self.frame = {key: message[key] for key in ('sequence', 'width', 'height', 'left_ns', 'right_ns')} if message.get('width') else None
+                self.frame = {key: message[key] for key in ('sequence', 'width', 'height')} if message.get('width') else None
                 if self.frame is not None:
-                    self.frame['camera_mask'] = message.get('camera_mask', 3)
+                    for key in ('left_ns', 'right_ns'):
+                        if key in message:
+                            self.frame[key] = message[key]
+                    self.frame['camera_mask'] = message.get('camera_mask', (1 << self.device.board.camera_count) - 1)
                 self.error = ''
                 if self.active and message.get('recording_id') == self.active:
                     item = self.capture(self.active)
@@ -591,6 +594,10 @@ def create_app(workspace=None):
                         await refresh_device_vio(service)
             return {'ok': True}
 
+    @app.get('/api/device/nano-status')
+    async def nano_status(request: Request):
+        return await asyncio.to_thread(request.app.state.console.device.nano_status)
+
     @app.get('/api/camera/settings')
     async def camera_settings(request: Request):
         service = request.app.state.console
@@ -645,6 +652,7 @@ def create_app(workspace=None):
     async def uvc_phase_start(request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.device.require_stereo()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
             if service.recorder or service.active:
@@ -659,6 +667,7 @@ def create_app(workspace=None):
     async def uvc_auto_start(request: Request, phase_lock: bool = False):
         service = request.app.state.console
         async with service.operation:
+            service.device.require_stereo()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
             if service.recorder or service.active:
@@ -711,6 +720,7 @@ def create_app(workspace=None):
     @app.post('/api/startup/light-meter', status_code=202)
     async def light_meter_start(request: Request):
         service = request.app.state.console
+        service.device.require_stereo()
         if service.light_meter_task and not service.light_meter_task.done():
             raise HTTPException(409, '测光正在进行，请等待完成')
         if service.operation.locked():
@@ -728,6 +738,7 @@ def create_app(workspace=None):
     async def camera_settings_save(body: CameraSettings, request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.device.require_stereo()
             if service.reconnecting_device is not None:
                 raise HTTPException(409, '设备正在重新连接，请稍候')
             if not service.device.info.get('connected'):
@@ -750,6 +761,9 @@ def create_app(workspace=None):
         service = request.app.state.console
         jpeg_quality = body.jpeg_quality if body is not None and body.images else 0
         async with service.operation:
+            service.device.require_vio()
+            if jpeg_quality and service.device.board.camera_count == 1:
+                raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
             if service.active or service.transfer_tasks:
                 raise ValueError('请先停止录制并等待数据取回完成')
             service.ros_error = ''
@@ -781,6 +795,7 @@ def create_app(workspace=None):
     async def vio_deploy(request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.device.require_vio()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
             if service.active or service.transfer_tasks:
@@ -793,7 +808,7 @@ def create_app(workspace=None):
             except ValueError as exc:
                 raise ValueError('上传文件长度无效') from exc
             if declared > MAX_ARCHIVE_BYTES:
-                raise ValueError('SchurVINS 安装包超过 512 MiB')
+                raise ValueError('VIO 安装包超过 512 MiB')
             transfer = service.vio_transfer = dict(status='running', stage='browser_upload',
                                                     bytes=0, total=declared, error='')
             filename = None
@@ -804,10 +819,10 @@ def create_app(workspace=None):
                     async for chunk in request.stream():
                         transfer['bytes'] += len(chunk)
                         if transfer['bytes'] > MAX_ARCHIVE_BYTES:
-                            raise ValueError('SchurVINS 安装包超过 512 MiB')
+                            raise ValueError('VIO 安装包超过 512 MiB')
                         output.write(chunk)
                 if not transfer['bytes']:
-                    raise ValueError('请选择 SchurVINS 安装包')
+                    raise ValueError('请选择 VIO 安装包')
                 transfer.update(stage='verify', bytes=0, total=0)
                 await asyncio.to_thread(validate_package, filename, service.device.board)
                 def progress(stage, sent, total):
@@ -825,12 +840,14 @@ def create_app(workspace=None):
 
     @app.post('/api/preview')
     async def preview(body: Preview, request: Request):
-        if (body.width, body.height) not in recording.RESOLUTIONS:
-            raise ValueError('不支持的采集尺寸')
         service = request.app.state.console
         async with service.operation:
+            mode = (body.width, body.height)
+            modes = {(1280, 800)} if service.device.board.camera_count == 1 else recording.RESOLUTIONS
+            if mode not in modes:
+                raise ValueError('当前板型不支持该采集尺寸')
             service.vio = await asyncio.to_thread(service.device.vio_status)
-            if service.vio['state'] != 'stopped':
+            if service.vio['state'] not in ('stopped', 'unsupported'):
                 raise ValueError('VIO 正在运行，请先停止 VIO 再启动预览')
             if service.transfer_tasks and service.device.preview_url is None:
                 raise ValueError('请等待数据取回完成后再启动预览')
@@ -841,12 +858,30 @@ def create_app(workspace=None):
                 service.poller = asyncio.create_task(service.poll())
             return message
 
+    @app.delete('/api/preview')
+    async def close_preview(request: Request):
+        service = request.app.state.console
+        async with service.operation:
+            if service.active or service.transfer_tasks:
+                raise ValueError('请等待录制保存和数据取回完成')
+            await service.stop_poller()
+            try:
+                await asyncio.to_thread(service.device.close_session)
+            except (OSError, RuntimeError):
+                if service.device.preview_url:
+                    service.poller = asyncio.create_task(service.poll())
+                raise
+            service.recorder = service.frame = None
+            service.error = ''
+            return {'ok': True}
+
     @app.post('/api/recordings')
     async def start(body: Start, request: Request):
         service = request.app.state.console
-        if body.kind == 'calibration':
-            target.configuration(body.board_width_mm)
         async with service.operation:
+            service.device.require_stereo()
+            if body.kind == 'calibration':
+                target.configuration(body.board_width_mm)
             if service.active or service.transfer_tasks:
                 raise ValueError('请等待当前录制和数据取回完成')
             output, response = await asyncio.to_thread(service.device.start, body.kind, body.output, body.seconds)
@@ -866,7 +901,9 @@ def create_app(workspace=None):
 
     @app.post('/api/recordings/stop')
     async def stop(request: Request):
-        return await asyncio.to_thread(request.app.state.console.device.request, {'command': 'stop'})
+        device = request.app.state.console.device
+        device.require_stereo()
+        return await asyncio.to_thread(device.request, {'command': 'stop'})
 
     @app.post('/api/captures/import')
     async def import_capture(body: ImportCapture, request: Request):
@@ -924,6 +961,8 @@ def create_app(workspace=None):
     async def apply_calibration(identifier: str, request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.device.require_stereo()
+            service.device.require_vio()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备再应用标定配置')
             service.vio = await asyncio.to_thread(service.device.vio_status)
