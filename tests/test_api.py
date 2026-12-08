@@ -1,3 +1,4 @@
+import io
 import json
 import asyncio
 import threading
@@ -202,6 +203,28 @@ def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
         assert client.delete('/api/preview').status_code == 200
         device.close_session.assert_called_once_with()
         assert client.get('/api/state').json()['frame'] is None
+
+
+def test_nano_preview_is_relayed_without_reencoding(tmp_path, monkeypatch):
+    body = b'--frame\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xd9\r\n'
+    upstream = io.BytesIO(body)
+    upstream.headers = {'Content-Type': 'multipart/x-mixed-replace; boundary=frame'}
+    opener = MagicMock()
+    opener.open.return_value = upstream
+    monkeypatch.setattr('tide_configurator.device.build_opener', lambda *_: opener)
+    with TestClient(create_app(tmp_path)) as client:
+        device = client.app.state.console.device
+        device.board = load_board('tidesense_nano')
+        device.info = {'connected': True, 'host': '192.168.123.98'}
+        device.http_token = 'a' * 32
+        device._preview_info({'state': 'preview', 'preview_port': 8123})
+        assert client.get('/api/preview/stream.mjpg?session=old').status_code == 404
+        opener.open.assert_not_called()
+        response = client.get(device.preview_url)
+        assert response.content == body
+        assert response.headers['content-type'] == upstream.headers['Content-Type']
+        assert upstream.closed
+        opener.open.assert_called_once_with('http://192.168.123.98:8123/' + 'a' * 32 + '/stream.mjpg', timeout=5)
 
 
 def test_recording_path_and_status_are_forwarded_to_device(tmp_path):

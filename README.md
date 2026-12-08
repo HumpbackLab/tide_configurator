@@ -21,7 +21,7 @@ TideConfigurator 是运行在电脑上的 TideSense 配置工具。SG2002 双目
 ## 准备
 
 - 电脑：Linux、Python 3.10+、Node.js 22.12+；VIO 实时轨迹还需要 ROS 2 和 `rclpy`；运行标定还需要 Podman。
-- 设备：已启用 SSH。双目版的预览和录制需要新版 `tidesense_record`。浏览器需要能直接访问设备的预览和下载服务。
+- 设备：已启用 SSH。双目版的预览和录制需要新版 `tidesense_record`，浏览器需能直接访问设备的预览和下载服务。
 - 部署 VIO 使用对应板型的发布包。双目版使用 SchurVINS，Nano 使用 ARMv7 OpenVINS。
 
 TideConfigurator 自带标定代码，运行时不需要 SG2002 SDK。设备程序路径在 [`boards/tidesense/board.conf`](boards/tidesense/board.conf) 中配置。
@@ -55,7 +55,7 @@ SSH 主机密钥与运行配置器的用户共用 `~/.ssh/known_hosts`；首次�
 
 - `--session --socket PATH --http-token TOKEN --width 640 --height 400` 创建会话。
 - `--relay PATH` 转发换行分隔的 JSON 命令。`status` 返回 `ok`、`state: "preview"` 和 `preview_port`，收到帧后附上 `sequence`、`width`、`height` 和 `camera_mask: 1`。`close` 结束会话并释放相机。
-- `GET /<TOKEN>/stream.mjpg` 提供单目 MJPEG 流，允许浏览器跨源加载。
+- 板端 `GET /<TOKEN>/stream.mjpg` 提供单目 MJPEG 流，TideConfigurator 将它同源转发给浏览器。
 
 Nano 的“VIO 部署”页可上传、启动和停止实时 OpenVINS，并订阅原生 ROS 2 位姿和跟踪状态。启动时会关闭单目预览以释放相机。Nano 内核需支持 LSM6DSO IIO 和 IMU 触发的 FSIN。
 

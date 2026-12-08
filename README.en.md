@@ -21,7 +21,7 @@ TideSense Nano (Hi3516CV610) supports monocular preview, camera and IMU recordin
 
 - Computer: Linux, Python 3.10+, and Node.js 22.12+. Live VIO trajectories also require ROS 2 and `rclpy`; calibration requires Podman.
 - Device: SSH enabled. Stereo preview and recording require a recent `tidesense_record`.
-  The browser must be able to reach the device for preview and recording downloads.
+  For stereo preview and recording downloads, the browser must be able to reach the device.
 - Deploy VIO with the matching release package. The stereo board uses SchurVINS and the Nano uses ARMv7 OpenVINS.
 
 TideConfigurator includes its own calibration code and does not require the SG2002 SDK at runtime.
@@ -68,7 +68,8 @@ uses the existing SSH session and MJPEG protocol.
 - `--relay PATH` forwards newline-delimited JSON commands. `status` returns `ok`, `state: "preview"`,
   and `preview_port`. Once a frame arrives, status also includes `sequence`, `width`, `height`, and
   `camera_mask: 1`. `close` stops the session and releases the camera.
-- `GET /<TOKEN>/stream.mjpg` serves the single-camera MJPEG stream with browser CORS support.
+- The device serves the single-camera MJPEG stream at `GET /<TOKEN>/stream.mjpg`.
+  TideConfigurator relays it to the browser on the same origin.
 
 Use the Nano VIO page to deploy, start, and stop live OpenVINS and subscribe to the native ROS 2 pose and tracking topics. Starting VIO closes camera preview. The Nano kernel needs LSM6DSO IIO and IMU-triggered FSIN support.
 

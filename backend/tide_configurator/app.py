@@ -16,9 +16,10 @@ from urllib.parse import urlparse
 import yaml
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr, StrictBool
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from tide_calibration import recording, prepared as preparation, recovery
@@ -866,6 +867,29 @@ def create_app(workspace=None):
             if not service.poller or service.poller.done():
                 service.poller = asyncio.create_task(service.poll())
             return message
+
+    @app.get('/api/preview/stream.mjpg')
+    async def preview_stream(request: Request, session: str):
+        try:
+            upstream = await asyncio.to_thread(request.app.state.console.device.open_preview_stream, session)
+        except OSError as exc:
+            raise HTTPException(502, '无法连接 Nano 预览流') from exc
+        if upstream is None:
+            raise HTTPException(404, '预览会话已结束')
+        content_type = upstream.headers.get('Content-Type', '')
+        if not content_type.lower().startswith('multipart/x-mixed-replace;'):
+            upstream.close()
+            raise HTTPException(502, 'Nano 返回了无效的预览流')
+
+        def chunks():
+            try:
+                while data := upstream.read1(65536):
+                    yield data
+            except OSError:
+                return
+
+        return StreamingResponse(chunks(), media_type=content_type, background=BackgroundTask(upstream.close),
+                                 headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
 
     @app.delete('/api/preview')
     async def close_preview(request: Request):

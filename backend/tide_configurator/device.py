@@ -14,7 +14,7 @@ import stat
 import threading
 import time
 import uuid
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener, urlopen
 import yaml
 
 import paramiko
@@ -646,8 +646,21 @@ class Device:
         if ':' in host:
             host = '[' + host + ']'
         self.http_base = f'http://{host}:{port}/{self.http_token}'
-        self.preview_url = None if message.get('state') == 'files' else self.http_base + '/stream.mjpg'
+        if message.get('state') == 'files':
+            self.preview_url = None
+        elif self.board.id == 'tidesense_nano':
+            self.preview_url = f'/api/preview/stream.mjpg?session={self.http_token}'
+        else:
+            self.preview_url = self.http_base + '/stream.mjpg'
         return message
+
+    def open_preview_stream(self, session):
+        with self.lock:
+            if (self.board.id != 'tidesense_nano' or not self.preview_url or
+                    session != self.http_token or not self.http_base):
+                return None
+            url = self.http_base + '/stream.mjpg'
+        return build_opener(ProxyHandler({})).open(url, timeout=5)
 
     def preview(self, width=640, height=400):
         with self.lock:

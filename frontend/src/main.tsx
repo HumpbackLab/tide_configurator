@@ -248,7 +248,8 @@ function CameraView({ url, frame, cameraCount }: {
       {names.map((name, index) => <div key={name} className={`camera-label stereo-label-${index}`}>
         <span className="tiny-dot" />CAM {index}<span className="camera-name">{name}</span>
       </div>)}
-      {url && !failed ? <img key={attempt} src={url} crossOrigin="anonymous" alt="相机实时画面" onError={() => setFailed(true)} /> :
+      {url && !failed ? <img key={attempt} src={url} crossOrigin={cameraCount === 2 ? "anonymous" : undefined}
+        alt="相机实时画面" onError={() => setFailed(true)} /> :
         <div className="camera-empty"><Target size={28} strokeWidth={1} />
           <p>{failed ? "预览连接中断" : "等待相机画面"}</p>
           <small>{failed ? "正在重新连接" : "连接设备并启动预览"}</small>

@@ -298,7 +298,8 @@ def test_nano_launches_single_preview_without_an_imu_device(tmp_path):
     assert '/usr/bin/tidesense_record --session' in command
     assert '--width 1280 --height 800' in command
     assert '--imu' not in command
-    assert device.preview_url.startswith('http://192.168.123.98:8123/')
+    assert device.preview_url == '/api/preview/stream.mjpg?session=' + device.http_token
+    assert device.http_base.startswith('http://192.168.123.98:8123/')
 
 
 def test_missing_imu_releases_session_directory(tmp_path):
