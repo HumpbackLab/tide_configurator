@@ -80,6 +80,46 @@ class RecordingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Truncated'):
             r.validate(self.source)
 
+    def test_shared_zstd_recording_with_one_camera(self):
+        self.metadata.update(schema='tidesense-nano-dataset-v1', dropped_frames=0)
+        (self.source / 'metadata.yaml').write_text(yaml.safe_dump(self.metadata))
+        pixels = np.arange(640 * 400, dtype=np.uint8).reshape(400, 640)
+        residual = pixels.copy()
+        residual[:, 1:] = pixels[:, 1:] - pixels[:, :-1]
+        codec = zstandard.ZstdCompressor(write_checksum=True)
+        with (self.source / 'frames.bin').open('wb') as stream:
+            stream.write(b'TIDESENSE_ZST_V1\n')
+            for i in range(3):
+                header = r.HEADER.pack(0x54444341, 1, 640, 400, i+1, 10**9 + i*50_000_000,
+                                       0, 10 + 2*i, 0, 1, 0)
+                payload = codec.compress(header + residual.tobytes())
+                stream.write(len(payload).to_bytes(4, 'little') + payload)
+        self.assertEqual(r.validate(self.source)['camera_count'], 1)
+        for _, left, right in r.frames(self.source):
+            self.assertEqual(left, pixels.tobytes())
+            self.assertEqual(right, b'')
+
+    def test_normalized_frame_counters_separate_capture_and_queue_drops(self):
+        self.metadata.update(schema='tidesense-dataset-v3', camera_count=1,
+                             camera_gap_limit_ns=250000000,
+                             dropped_frames=2, dropped_capture_frames=1, dropped_queue_frames=1)
+        (self.source/'metadata.yaml').write_text(yaml.safe_dump(self.metadata))
+        codec = zstandard.ZstdCompressor(write_checksum=True)
+        with (self.source/'frames.bin').open('wb') as stream:
+            stream.write(b'TIDESENSE_ZST_V1\n')
+            for i, (sequence, reference) in enumerate(((1, 0xffffffff), (2, 1), (4, 3))):
+                header = r.HEADER.pack(0x54444341, 1, 640, 400, sequence, 10**9+i*50000000,
+                                       0, reference, 0, 1, 0)
+                packet = codec.compress(header + bytes(640*400))
+                stream.write(len(packet).to_bytes(4, 'little') + packet)
+        report = r.validate(self.source)
+        self.assertEqual((report['dropped_capture_frames'], report['dropped_queue_frames']), (1, 1))
+
+        self.metadata['dropped_queue_frames'] = 0
+        (self.source/'metadata.yaml').write_text(yaml.safe_dump(self.metadata))
+        with self.assertRaisesRegex(ValueError, 'drop count'):
+            r.validate(self.source)
+
     def test_fast_zstd_preserves_raw_pixels_and_checksum(self):
         pixels = self.make_capture(640, 400, level=-3)
         self.assertEqual(r.validate(self.source)['pairs'], 3)

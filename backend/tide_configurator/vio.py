@@ -15,8 +15,7 @@ def validate_package(path: Path, board) -> str:
     program = f'{root}/bin/' + ('openvins_mono_fp32_live' if nano else 'schurvins_stereo')
     if nano:
         required = {f'{root}/{name}' for name in (
-            'run-board.sh', 'config/estimator_config.yaml', 'config/kalibr_imu_chain.yaml',
-            'config/kalibr_imucam_chain.yaml', 'live/bin/openvins-camera-worker',
+            'run-board.sh', 'config/estimator_config.yaml', 'live/bin/openvins-camera-worker',
             'live/libexec/tidesense-nano/load-mpp', 'live/share/tidesense-nano/ov9281-1280x800.regs',
             'ros2/run-publisher.sh', 'ros2/pose-publisher', 'ros2/lib/ld-linux-armhf.so.3')}
         elf_class, machine, title = 1, 40, 'OpenVINS 不是 ARMv7 程序'
@@ -57,6 +56,10 @@ def validate_package(path: Path, board) -> str:
         raise ValueError('无效的 VIO tar 安装包') from exc
     if not required <= files:
         raise ValueError('VIO 安装包缺少运行程序、脚本、配置或校验清单')
+    if nano:
+        chains = {f'{root}/config/kalibr_{kind}_chain.yaml' for kind in ('imu', 'imucam')}
+        if files & chains and not chains <= files:
+            raise ValueError('VIO 安装包缺少配套的 Nano 标定文件')
     for name, header in headers.items():
         if (len(header) < 20 or header[:6] != b'\x7fELF' + bytes((elf_class, 1))
                 or struct.unpack_from('<H', header, 18)[0] != machine):

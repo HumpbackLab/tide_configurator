@@ -283,36 +283,80 @@ def test_nano_connects_without_a_preview_service(tmp_path, monkeypatch):
     assert device.execute.call_args_list[2].args == (['df', '-Pk', '/'],)
 
 
+@pytest.mark.parametrize(('mount_entry', 'mount'), [
+    ('/mnt/sdcard', '/mnt/sdcard'),
+    ('/run/tidesense-openvins-sd', '/run/tidesense-openvins-sd'),
+    (r'/media/Nano\040SD', '/media/Nano SD'),
+])
+def test_nano_capture_uses_the_mounted_card_for_all_commands(tmp_path, mount_entry, mount):
+    device = Device(tmp_path, 'tidesense_nano')
+    device.execute = MagicMock(return_value=f'/dev/mmcblk0p1 {mount_entry} vfat rw 0 0')
+    device.client = MagicMock()
+    sftp = device.client.open_sftp.return_value
+    sftp.lstat.side_effect = FileNotFoundError(errno.ENOENT, 'missing')
+    marker = sftp.open.return_value.__enter__.return_value
+    marker.read.return_value = b'TideConfigurator\n'
+    device.preview_url = '/api/preview/stream.mjpg?session=new'
+    device.request = MagicMock(side_effect=[{'state': 'preview'}, {'state': 'preparing'}, {'ok': True}])
+
+    folder, capture = device.start('calibration', None, 5)
+    assert capture['state'] == 'preparing'
+    command, = device.request.call_args.args
+    assert folder == f"{mount}/tide-configurator/calibration-{command['recording_id']}"
+    assert command == dict(command='start', output=folder, seconds=5, recording_id=command['recording_id'])
+    assert len(command['recording_id']) == 32
+    device.request.side_effect = [{'state': 'preview'}, {'state': 'preparing'}, {'ok': True}]
+    next_folder, _ = device.start('calibration', None, 5)
+    assert next_folder != folder
+    sftp.remove.assert_not_called()
+    sftp.rmdir.assert_not_called()
+    assert device.stop_recording()['ok']
+    device.request.assert_called_with({'command': 'stop'})
+    assert device.preview_url == '/api/preview/stream.mjpg?session=new'
+
+
+def test_nano_capture_requires_a_mounted_sd_device(tmp_path):
+    device = Device(tmp_path, 'tidesense_nano')
+    device.execute = MagicMock(return_value='tmpfs /run tmpfs rw 0 0\n/dev/root / jffs2 rw 0 0')
+    device.request = MagicMock()
+
+    with pytest.raises(RuntimeError, match='请先挂载 Nano 的 SD 卡'):
+        device.start('calibration', None, 5)
+
+    device.request.assert_not_called()
+
+
 def test_nano_launches_single_preview_without_an_imu_device(tmp_path):
     device = Device(tmp_path, 'tidesense_nano')
     device.client = MagicMock()
     device.info = {'connected': True, 'host': '192.168.123.98'}
-    device.execute = MagicMock()
+    device.execute = MagicMock(return_value='/dev/mmcblk0p1 /mnt/sdcard vfat rw 0 0')
     device.request = MagicMock(return_value={'state': 'preview', 'preview_port': 8123})
 
     device.preview(1280, 800)
 
-    device.execute.assert_called_once_with(['test', '-x', device.recorder_path])
+    assert [call.args[0] for call in device.execute.call_args_list] == [
+        ['test', '-x', device.recorder_path], ['cat', '/proc/mounts']]
     daemon = device.client.get_transport.return_value.open_session.return_value
     command = daemon.exec_command.call_args.args[0]
     assert '/usr/bin/tidesense_record --session' in command
     assert '--width 1280 --height 800' in command
     assert '--imu' not in command
-    assert device.preview_url.startswith('http://192.168.123.98:8123/')
+    assert 'TIDE_CAM_CONFIG_PATH=/mnt/sdcard/openvins/config/camera.conf' in command
+    assert device.preview_url == '/api/preview/stream.mjpg?session=' + device.http_token
+    assert device.http_base.startswith('http://192.168.123.98:8123/')
 
 
-def test_missing_imu_releases_session_directory(tmp_path):
+def test_stereo_recorder_discovers_imu_without_configurator_probing(tmp_path):
     device = Device(tmp_path)
     device.client = MagicMock()
-    sftp = device.client.open_sftp.return_value
-    sftp.listdir_attr.return_value = []
-    sftp.stat.side_effect = FileNotFoundError
-    device.execute = lambda args: 'unexpected-device'
-    with pytest.raises(RuntimeError, match='没有找到 SC7U22'):
-        device.preview()
-    assert device.remote is None and device.daemon is None
-    sftp.rmdir.assert_called_once()
-    sftp.put.assert_not_called()
+    device.info = {'connected': True, 'host': '192.168.123.99'}
+    device.execute = MagicMock()
+    device.request = MagicMock(return_value={'state': 'preview', 'preview_port': 8123})
+    device.preview()
+    device.execute.assert_called_once_with(['test', '-x', device.recorder_path])
+    command = device.daemon.exec_command.call_args.args[0]
+    assert '--session' in command and '--imu' not in command and '--width' not in command
 
 
 def test_missing_device_recorder_does_not_create_session(tmp_path):

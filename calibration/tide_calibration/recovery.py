@@ -19,7 +19,8 @@ def recover(source, destination, progress=None):
         raise ValueError('Recovered copy must be outside the original recording')
     meta = yaml.safe_load((source/'metadata.yaml').read_bytes())
     if (not isinstance(meta, dict) or not meta.get('complete')
-            or meta.get('schema') not in ('tidesense-dataset-v1', 'tidesense-dataset-v2') or meta.get('recovery')):
+            or meta.get('schema') not in ('tidesense-dataset-v1', 'tidesense-dataset-v2', 'tidesense-dataset-v3')
+            or recording.camera_count(meta) != 2 or meta.get('recovery')):
         raise ValueError('Recovery requires an original finished recording')
     before = {name: identity(source/name) for name in NAMES}
     destination.mkdir()

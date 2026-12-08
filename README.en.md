@@ -4,7 +4,7 @@
 
 TideConfigurator is a TideSense configuration tool that runs on your computer.
 Stereo TideSense (SG2002) supports preview, recording, calibration, and SchurVINS management.
-TideSense Nano (Hi3516CV610) supports SSH hardware status, single-camera preview, and OpenVINS management.
+TideSense Nano (Hi3516CV610) supports monocular preview, camera and IMU recording, calibration, and OpenVINS management.
 
 ## Features
 
@@ -22,7 +22,7 @@ TideSense Nano (Hi3516CV610) supports SSH hardware status, single-camera preview
 
 - Computer: Linux, Python 3.10+, and Node.js 22.12+. Live VIO trajectories also require ROS 2 and `rclpy`; calibration requires Podman.
 - Device: SSH enabled. Stereo preview and recording require a recent `tidesense_record`.
-  The browser must be able to reach the device for preview and recording downloads.
+  For stereo preview and recording downloads, the browser must be able to reach the device.
 - Deploy VIO with the matching release package. The stereo board uses SchurVINS and the Nano uses ARMv7 OpenVINS.
 
 TideConfigurator includes its own calibration code and does not require the SG2002 SDK at runtime.
@@ -61,26 +61,29 @@ Select **TideSense Nano** in the connection dialog. The default address is `192.
 An SSH-enabled Nano firmware can report its kernel version, free space on the NOR root filesystem,
 OV9281 driver binding, and LSM6DSO IIO device status.
 
-The Nano SDK's `preview` target builds `/usr/bin/tidesense_record` for 1280×800 single-camera preview.
-Once the board package is installed, use the configurator to start and stop preview. It shows the
-installation status and uses the existing SSH session and MJPEG protocol.
+The Nano SDK's `preview` target builds `/usr/bin/tidesense_record` for 640×400 single-camera preview.
+After installing the board package, start or stop preview from the Camera Calibration page. Preview
+uses the existing SSH session and MJPEG protocol.
 
-- `--session --socket PATH --http-token TOKEN --width 1280 --height 800` starts a session.
+- `--session --socket PATH --http-token TOKEN --width 640 --height 400` starts a session.
 - `--relay PATH` forwards newline-delimited JSON commands. `status` returns `ok`, `state: "preview"`,
   and `preview_port`. Once a frame arrives, status also includes `sequence`, `width`, `height`, and
   `camera_mask: 1`. `close` stops the session and releases the camera.
-- `GET /<TOKEN>/stream.mjpg` serves the single-camera MJPEG stream with browser CORS support.
+- The device serves the single-camera MJPEG stream at `GET /<TOKEN>/stream.mjpg`.
+  TideConfigurator relays it to the browser on the same origin.
 
 Use the Nano VIO page to deploy, start, and stop live OpenVINS and subscribe to the native ROS 2 pose and tracking topics. Starting VIO closes camera preview. The Nano kernel needs LSM6DSO IIO and IMU-triggered FSIN support.
 
-Build the live `bundle/` and `ros2/` runtime following the Nano SDK's OpenVINS README. Prepare a Nano calibration directory with `estimator_config.yaml`, `kalibr_imucam_chain.yaml`, and `kalibr_imu_chain.yaml`. An optional `camera.conf` sets exposure and image orientation. Build the release package and upload it from the VIO page.
+Build the live `bundle/` and `ros2/` runtime following the Nano SDK's OpenVINS README. Pass `-` to package the recorder and estimator defaults before the first calibration. To deploy an existing calibration, pass the extracted OpenVINS calibration directory instead. It may also include `estimator_config.yaml` and `camera.conf`.
 
 ```sh
 bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
-    /path/to/nano-calibration /path/to/nano-openvins.tar.gz
+    - /path/to/nano-openvins.tar.gz
 ```
 
-Mount the Nano's SD card at `/mnt/sdcard`. The installed release and runtime logs go under `openvins/` on that card. Redeployment installs the calibration in the uploaded package and backs up the previous release. Load the host's ROS 2 environment to view the live trajectory. Recording, web calibration, and startup settings are available for the stereo board.
+At boot, `S93sdcard` mounts the Nano's SD card at `/mnt/sdcard`. TideConfigurator deploys OpenVINS to `/mnt/sdcard/openvins`. Preview, recording, and live OpenVINS use the OV9281's native 640×400 mode. On the calibration page, start preview, enter the measured AprilGrid span, and start recording. The shared recorder keeps the 640×400 preview live while saving camera and IMU data to the SD card. Use the preview while moving the board through different viewpoints. Retrieve the session and provide measured LSM6DSO IMU-noise parameters to run monocular Kalibr calibration and camera–IMU calibration.
+
+Review the reports and download `openvins-calibration.zip`, or stop VIO and apply the result from the calibration history. The archive contains the OpenVINS camera and IMU chains along with any camera settings used to capture the session. Releases and VIO logs go under `openvins/` on the SD card. Load the host's ROS 2 environment to view the live trajectory.
 
 ## Stereo usage
 
