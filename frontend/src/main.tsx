@@ -4,7 +4,6 @@ import {
   Activity,
   ArrowDownToLine,
   ArrowRight,
-  Camera,
   ChevronDown,
   CircleHelp,
   Download,
@@ -46,10 +45,12 @@ type Capture = {
   board_width_mm?: number;
   prepared?: string;
   preparation_error?: string;
-  report?: { dropped_camera_pairs?: number };
+  camera_count?: number;
+  report?: { camera_count?: number; dropped_camera_pairs?: number; dropped_camera_frames?: number };
 };
 type Job = {
   id: string;
+  camera_count?: number;
   config_sha256?: string;
   status: string;
   created: string;
@@ -77,14 +78,14 @@ function transferLabel(t?: TransferProgress) {
   if (t.status === "failed") return t.error || "数据准备失败";
   if (t.status === "complete") return "校验、哈希与 bag 已准备好";
   if (t.stage === "recover") return `剔除损坏帧并另存副本 ${percent}%`;
-  if (t.stage === "prepare") return `校验、哈希并生成 bag ${percent}% · ${t.frames || 0}/${t.pairs || "—"} 对`;
+  if (t.stage === "prepare") return `校验、哈希并生成 bag ${percent}% · ${t.frames || 0}/${t.pairs || "—"}`;
   if (t.stage === "bag") return `准备 bag ${percent}%`;
-  return `HTTP 下载 ${percent}% · ${size(t.bytes)} / ${size(t.total)}${t.speed_bps ? ` · ${size(t.speed_bps)}/s` : ""}`;
+  return `下载 ${percent}% · ${size(t.bytes)} / ${size(t.total)}${t.speed_bps ? ` · ${size(t.speed_bps)}/s` : ""}`;
 }
 function TransferStatus({ value }: { value: TransferProgress }) {
   const phase = value.stage === "download" ? 0 : value.status === "complete" ? 2 : 1;
   return <div className="transfer-status" role="status">
-    <div className="transfer-stages">{["HTTP 下载", "校验 · 哈希 · bag", "数据就绪"].map((label, index) =>
+    <div className="transfer-stages">{["下载", "校验 · 哈希 · bag", "数据就绪"].map((label, index) =>
       <span key={label} className={index <= phase ? "done" : ""}>{label}</span>)}</div>
     <progress max={100} value={value.total ? value.bytes / value.total * 100 : 0} />
     <small className={value.status === "failed" ? "inline-error" : ""}>{transferLabel(value)}</small>
@@ -196,7 +197,7 @@ const statusNames: Record<string, string> = {
 const stageNames: Record<string, string> = {
   preflight: "检查环境",
   export: "校验并导出数据",
-  cameras: "双目内外参求解",
+  cameras: "相机参数求解",
   imucam: "相机–IMU 联合求解",
   summary: "导出配置与报告",
   complete: "求解完成",
@@ -617,23 +618,24 @@ function App() {
     }
   }, [state.frame?.width, state.frame?.height, singleCamera]);
   useEffect(() => {
-    if (!connected || deviceReconnecting || (tab !== "vio" && (singleCamera || tab !== "results"))) return;
+    if (!connected || deviceReconnecting || (tab !== "vio" && tab !== "results")) return;
     const refresh = () => fetch("/api/vio/status").catch(() => {});
     refresh();
     const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
   }, [connected, deviceReconnecting, tab, singleCamera]);
   useEffect(() => {
-    if (singleCamera && tab !== "calibration" && tab !== "vio") setTab("calibration");
+    if (singleCamera && tab === "startup") setTab("calibration");
   }, [singleCamera, tab]);
   const recorder = state.recorder;
   const recording = recorder?.state === "recording";
   const recordingBusy =
     !!recorder &&
     ["preparing", "recording", "finalizing"].includes(recorder.state);
-  const preview = !!recorder;
+  const preview = !!recorder && !(singleCamera && recordingBusy);
   const partialPreview = !singleCamera && preview && !!state.frame && (state.frame.camera_mask ?? 3) !== 3;
-  const candidates = state.captures.filter((c) => c.status === "complete");
+  const capturesForBoard = state.captures.filter((c) => (c.camera_count ?? c.report?.camera_count ?? 2) === cameraCount);
+  const candidates = capturesForBoard.filter((c) => c.status === "complete");
   const selected = candidates.find((c) => c.id === captureId) || candidates[0];
   const jobRunning = state.jobs.some((j) => j.status === "running");
   const transferRunning = Object.values(state.transfers).some((t) => t.status === "running");
@@ -759,11 +761,11 @@ function App() {
         </span>}
       </div>
       {singleCamera && <div className="vio-panel-footer">
-        <button className="button secondary" disabled={!connected || !!busy || (!preview &&
+        <button className="button secondary" disabled={!connected || !!busy || recordingBusy || (!preview &&
           (!state.device.nano?.preview_service || ["running", "external"].includes(state.vio?.state || "")))}
           onClick={() => preview
             ? action("close-preview", () => api("/preview", undefined, "DELETE"))
-            : action("preview", () => api("/preview", { width: 1280, height: 800 }))}>
+            : action("preview", () => api("/preview", { width: 640, height: 400 }))}>
           {preview ? <Square size={15} /> : <Play size={16} />}
           {preview ? "停止预览" : "启动预览"}
         </button>
@@ -870,8 +872,10 @@ function App() {
       <nav className="tabs" aria-label="主要功能">
         {(
           singleCamera ? [
-            ["calibration", "单目预览", Camera],
+            ["calibration", "相机标定", Target],
+            ["dataset", "数据录制", FolderOpen],
             ["vio", "VIO 部署", Activity],
+            ["results", "标定记录", FileText],
           ] as const : [
             ["calibration", "相机标定", Target],
             ["dataset", "数据录制", FolderOpen],
@@ -907,7 +911,7 @@ function App() {
           </button>
         </div>
       )}
-      {singleCamera && tab !== "vio" ? previewPanel : tab === "calibration" || tab === "dataset" ? (
+      {tab === "calibration" || tab === "dataset" ? (
         <>
           <div className="page-heading">
             <div>
@@ -918,13 +922,13 @@ function App() {
               </p>
               <h2>
                 {tab === "calibration"
-                  ? "采集标定数据，校准双目与 IMU。"
-                  : "录制双目图像与 IMU 数据。"}
+                  ? `采集标定数据，校准${singleCamera ? "单目" : "双目"}与 IMU。`
+                  : `录制${singleCamera ? "单目" : "双目"}图像与 IMU 数据。`}
               </h2>
               <p>
                 {tab === "calibration"
                   ? "测量下方标定板的实际跨度，保持显示大小固定，移动设备录制。"
-                  : "保存原始双目图像与 IMU，供回放、算法验证和离线处理使用。"}
+                  : "保存原始图像与 IMU，供回放、算法验证和离线处理使用。"}
               </p>
             </div>
             <span className="badge neutral">
@@ -1053,12 +1057,14 @@ function App() {
                   <span>采集尺寸</span>
                   <div className="select-wrap">
                     <select
-                      value={resolution}
-                      disabled={preview || !!busy}
+                      value={singleCamera ? "640x400" : resolution}
+                      disabled={singleCamera || preview || !!busy}
                       onChange={(e) => setResolution(e.target.value)}
                     >
-                      <option value="640x400">640 × 400</option>
-                      <option value="640x480">640 × 480</option>
+                      {singleCamera ? <option value="640x400">640 × 400</option> : <>
+                        <option value="640x400">640 × 400</option>
+                        <option value="640x480">640 × 480</option>
+                      </>}
                     </select>
                     <ChevronDown size={15} />
                   </div>
@@ -1070,7 +1076,7 @@ function App() {
                   </div>
                   <div>
                     <span>IMU 采样</span>
-                    <strong>200 Hz</strong>
+                    <strong>{singleCamera ? "208 Hz" : "200 Hz"}</strong>
                   </div>
                 </div>
                 <label className="field">
@@ -1086,7 +1092,7 @@ function App() {
                     onChange={(e) => setSeconds(Number(e.target.value))}
                   />
                 </label>
-                {tab === "dataset" && (
+                {tab === "dataset" && !singleCamera && (
                   <label className="field">
                     <span>
                       设备录制目录 <small>可选</small>
@@ -1106,7 +1112,7 @@ function App() {
                       {error || state.error}
                     </p>
                   )}
-                  {!preview ? (
+                  {!preview && !singleCamera ? (
                     <button
                       className="button secondary full"
                       disabled={!online || !connected || !!busy}
@@ -1148,7 +1154,7 @@ function App() {
                     <button
                       className="button primary full"
                       disabled={
-                        !!busy || partialPreview ||
+                        !connected || !!busy || partialPreview ||
                         (tab === "calibration" && (!measured || !targetSpec)) ||
                         Object.values(state.transfers).some(
                           (t) => t.status === "running",
@@ -1177,7 +1183,8 @@ function App() {
                   )}
                   <p className="field-hint">
                     {recordingBusy
-                      ? `${recorder.pairs} 对图像已提交 · 预览目标 2 Hz · 停止后等待写盘完成`
+                      ? `${recorder.pairs} ${singleCamera ? "帧" : "对"}图像已提交 · 停止后等待写盘完成`
+                      : singleCamera ? "录制开始时会关闭预览，图像和 IMU 保存到 Nano 的 SD 卡。"
                       : tab === "calibration"
                         ? "标定使用专用临时目录，下次标定录制时重建。"
                         : "保存原始图像和 IMU，无损压缩，不运行 VIO。"}
@@ -1185,7 +1192,7 @@ function App() {
                 </div>
               </section>
               {tab === "calibration" && previewPanel}
-              {tab === "calibration" && state.captures.filter((c) => (c.kind === "imported" || c.kind === "recovered") && state.transfers[c.id]?.status !== "complete" && state.transfers[c.id]).map((c) => <TransferStatus key={c.id} value={state.transfers[c.id]} />)}
+              {tab === "calibration" && capturesForBoard.filter((c) => (c.kind === "imported" || c.kind === "recovered") && state.transfers[c.id]?.status !== "complete" && state.transfers[c.id]).map((c) => <TransferStatus key={c.id} value={state.transfers[c.id]} />)}
               {tab === "calibration" && (
                 <section className="panel solve-panel">
                   <div className="panel-heading compact">
@@ -1208,7 +1215,7 @@ function App() {
                         </option>
                         {candidates.map((c) => (
                           <option value={c.id} key={c.id}>
-                            {date(c.created)} · {c.pairs} 对
+                            {date(c.created)} · {c.pairs} {singleCamera ? "帧" : "对"}
                           </option>
                         ))}
                       </select>
@@ -1293,7 +1300,7 @@ function App() {
                       </button>
                       {transfer?.status === "failed" && <>
                         <p className="inline-error">{transfer.error}</p>
-                        {transfer.stage === "prepare" && <button className="button light full" disabled={!!busy} onClick={() => action("recover", async () => {
+                        {!singleCamera && transfer.stage === "prepare" && <button className="button light full" disabled={!!busy} onClick={() => action("recover", async () => {
                           const copy = await api(`/captures/${selected.id}/recover`); setCaptureId(copy.id);
                         })}>剔除坏帧后另存并准备标定</button>}
                       </>}
@@ -1319,10 +1326,11 @@ function App() {
                     </button>
                   )}
                   {!!selected?.report?.dropped_camera_pairs && <p className="field-hint">已剔除 {selected.report.dropped_camera_pairs} 对损坏图像，保留原时间戳和完整 IMU。</p>}
+                  {!!selected?.report?.dropped_camera_frames && <p className="field-hint">录制跳过 {selected.report.dropped_camera_frames} 帧，保留实际图像时间戳。</p>}
                   {transfer && <TransferStatus value={transfer} />}
                   {selected?.prepared && !transfer && <p className="field-hint">已准备好校验、哈希与 bag，标定时直接复用。</p>}
                   <p className="field-hint">
-                    同一份录制依次求解双目与相机–IMU 参数。
+                    同一份录制依次求解相机与相机–IMU 参数。
                     <a
                       className="inline-link"
                       href="/api/noise-template.yaml"
@@ -1339,16 +1347,16 @@ function App() {
             <section className="panel history-panel">
               <div className="panel-heading compact">
                 <h3>录制记录</h3>
-                <span className="muted">{state.captures.length} 份</span>
+                <span className="muted">{capturesForBoard.length} 份</span>
               </div>
-              {state.captures.length ? (
-                state.captures.map((c) => (
+              {capturesForBoard.length ? (
+                capturesForBoard.map((c) => (
                   <div className="capture-entry" key={c.id} data-capture-id={c.id}><div className="capture-row">
                     <FolderOpen size={17} />
                     <div>
                       <strong>{c.local || c.remote}</strong>
                       <small>
-                        {date(c.created)} · {c.pairs} 对 ·{" "}
+                        {date(c.created)} · {c.pairs} {singleCamera ? "帧" : "对"} ·{" "}
                         {formatTime(c.elapsed)}
                       </small>
                     </div>
@@ -1370,7 +1378,7 @@ function App() {
                         setTab("calibration");
                         setTimeout(() => document.querySelector(".solve-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
                       }}>标定</button>}
-                      {state.transfers[c.id]?.status === "failed" && state.transfers[c.id]?.stage === "prepare" &&
+                      {!singleCamera && state.transfers[c.id]?.status === "failed" && state.transfers[c.id]?.stage === "prepare" &&
                         <button className="button light" disabled={!!busy} onClick={() => action(`recover-${c.id}`, async () => {
                           const copy = await api(`/captures/${c.id}/recover`); setCaptureId(copy.id);
                         })}>剔除坏帧后另存副本</button>}
@@ -1616,15 +1624,15 @@ function App() {
                 {job.status === "complete" && job.result && (
                   <>
                     <div className="result-metrics">
-                      <div>
+                      {job.camera_count !== 1 && <div>
                         <span>实测双目基线</span>
                         <strong>
                           {(job.result.baseline_m * 1000).toFixed(3)}
                           <small>mm</small>
                         </strong>
-                      </div>
+                      </div>}
                       <div>
-                        <span>左相机时间偏移</span>
+                        <span>{job.camera_count === 1 ? "相机" : "左相机"}时间偏移</span>
                         <strong>
                           {(job.result.camera_imu_shifts_s[0] * 1000).toFixed(
                             3,
@@ -1693,7 +1701,7 @@ function App() {
                         target="_blank"
                         rel="noreferrer"
                       >
-                        双目报告
+                        {job.camera_count === 1 ? "单目报告" : "双目报告"}
                         <ExternalLink size={14} />
                       </a>
                       <a
@@ -1708,7 +1716,7 @@ function App() {
                       <div className="job-vio-actions push-right">
                         <a
                           className="button primary"
-                          href={`/api/calibrations/${job.id}/files/schurvins.yaml`}
+                          href={`/api/calibrations/${job.id}/files/${job.camera_count === 1 ? "openvins-calibration.zip" : "schurvins.yaml"}`}
                           download
                         >
                           <Download size={15} />
@@ -1716,7 +1724,7 @@ function App() {
                         </a>
                         <button
                           className="button secondary"
-                          disabled={!connected || !!busy || state.vio?.state !== "stopped"}
+                          disabled={!connected || !!busy || state.vio?.state !== "stopped" || (job.camera_count ?? 2) !== cameraCount}
                           title={state.vio?.state !== "stopped" ? "请先停止 VIO" : undefined}
                           onClick={() => action(`apply-${job.id}`, async () => {
                             await api(`/calibrations/${job.id}/apply`);

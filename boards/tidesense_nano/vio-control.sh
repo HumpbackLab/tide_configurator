@@ -66,6 +66,10 @@ if [ ! -x "$run" ] || [ ! -x "$binary" ]; then
     exit 1
 fi
 [ -r "$config" ] || { echo "OpenVINS calibration is missing: $config" >&2; exit 1; }
+if [ ! -r "${config%/*}/kalibr_imucam_chain.yaml" ] || [ ! -r "${config%/*}/kalibr_imu_chain.yaml" ]; then
+    echo 'Apply the Nano camera and IMU calibration before starting OpenVINS' >&2
+    exit 1
+fi
 case "$device_address$host_address" in
     *[!0-9a-fA-F.:]*) echo 'Invalid DDS address' >&2; exit 1 ;;
 esac

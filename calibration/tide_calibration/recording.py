@@ -2,10 +2,12 @@
 import csv
 import math
 import struct
+import zlib
 
 import yaml
 
 MAGIC = b'TIDESENSE_RAW_V1\n'
+MONO_MAGIC = b'TIDESENSE_MON_V1\n'
 HEADER = struct.Struct('<IIIIQQQIIII')
 RESOLUTIONS = {(640, 400), (640, 480), (1280, 800)}
 MAX_RECORD = HEADER.size + 2 * 1280 * 800
@@ -24,7 +26,8 @@ def frames(source, *, hasher=None, progress=None):
         f = _HashReader(stream, hasher, progress)
         magic = f.read(len(MAGIC))
         compressed = magic == b'TIDESENSE_ZST_V1\n'
-        if magic != MAGIC and not compressed:
+        mono = magic == MONO_MAGIC
+        if magic != MAGIC and not compressed and not mono:
             raise ValueError('Invalid archive magic')
         if compressed:
             import zstandard
@@ -32,7 +35,7 @@ def frames(source, *, hasher=None, progress=None):
         frame_index = 0
         while True:
             offset = f.tell()
-            if compressed:
+            if compressed or mono:
                 length = f.read(4)
                 if not length:
                     return
@@ -44,13 +47,22 @@ def frames(source, *, hasher=None, progress=None):
                 data = f.read(size)
                 if len(data) != size:
                     raise ValueError('Truncated compressed record')
-                try:
-                    content_size = zstandard.frame_content_size(data)
-                    if content_size not in (zstandard.CONTENTSIZE_UNKNOWN, zstandard.CONTENTSIZE_ERROR) and content_size > MAX_RECORD:
-                        raise ValueError('Oversized decompressed frame')
-                    data = decompressor.decompress(data, max_output_size=MAX_RECORD)
-                except zstandard.ZstdError as exc:
-                    raise ValueError(f'Frame #{frame_index + 1} decompression/checksum failed at byte {offset}: {exc}') from exc
+                if mono:
+                    try:
+                        codec = zlib.decompressobj()
+                        data = codec.decompress(data, MAX_RECORD + 1)
+                        if not codec.eof or codec.unused_data or len(data) > MAX_RECORD:
+                            raise ValueError('Invalid mono frame size or trailing data')
+                    except zlib.error as exc:
+                        raise ValueError(f'Mono frame #{frame_index + 1} failed its checksum') from exc
+                else:
+                    try:
+                        content_size = zstandard.frame_content_size(data)
+                        if content_size not in (zstandard.CONTENTSIZE_UNKNOWN, zstandard.CONTENTSIZE_ERROR) and content_size > MAX_RECORD:
+                            raise ValueError('Oversized decompressed frame')
+                        data = decompressor.decompress(data, max_output_size=MAX_RECORD)
+                    except zstandard.ZstdError as exc:
+                        raise ValueError(f'Frame #{frame_index + 1} decompression/checksum failed at byte {offset}: {exc}') from exc
             else:
                 header_data = f.read(HEADER.size)
                 if not header_data:
@@ -63,12 +75,12 @@ def frames(source, *, hasher=None, progress=None):
                 raise ValueError('Truncated/invalid frame record; refuse export')
             h = HEADER.unpack_from(data)
             count = image_bytes(h)
-            if len(data) != HEADER.size + 2 * count:
+            if len(data) != HEADER.size + (1 if mono else 2) * count or mono != (h[6] == 0):
                 raise ValueError('Truncated/invalid frame record; refuse export')
             pixels = data[HEADER.size:]
-            if compressed:
+            if compressed or mono:
                 import numpy as np
-                residual = np.frombuffer(pixels, dtype=np.uint8).reshape(2 * h[3], h[2])
+                residual = np.frombuffer(pixels, dtype=np.uint8).reshape(-1, h[2])
                 pixels = np.cumsum(residual, axis=1, dtype=np.uint8).tobytes()
             yield h, pixels[:count], pixels[count:]
             frame_index += 1
@@ -112,17 +124,23 @@ def metadata(source):
         raise ValueError('Dataset is incomplete; refuse to present it as a valid dataset')
     data = (source / 'metadata.yaml').read_bytes()
     meta = yaml.safe_load(data)
-    if not isinstance(meta, dict) or meta.get('schema') not in ('tidesense-dataset-v1', 'tidesense-dataset-v2') or not meta.get('complete'):
+    if not isinstance(meta, dict) or meta.get('schema') not in ('tidesense-dataset-v1', 'tidesense-dataset-v2', 'tidesense-nano-dataset-v1') or not meta.get('complete'):
         raise ValueError('Invalid metadata schema/completion')
     return meta, data
+
+
+def camera_count(meta):
+    return 1 if meta.get('schema') == 'tidesense-nano-dataset-v1' else 2
 
 
 class Validator:
     def __init__(self, meta):
         self.meta = meta
+        self.camera_count = camera_count(meta)
         self.first = self.last = self.previous = self.resolution = None
         self.imu_first = self.imu_last = None
         self.count = self.samples = 0
+        self.dropped_frames = 0
         self.gaps = {}
         recovery = meta.get('recovery')
         if recovery:
@@ -144,14 +162,23 @@ class Validator:
             self.resolution = [width, height]
         if self.resolution != [width, height]:
             raise ValueError('Resolution changed within recording')
-        if not left or not right or abs(right-left) > 20000000:
+        mono = self.camera_count == 1
+        if not left or (mono and (right or rr or (width, height) not in ((640, 400), (1280, 800)))) or (
+                not mono and (not right or abs(right-left) > 20000000)):
             raise ValueError('Invalid camera timestamp/skew')
         p = self.previous
         step = 1+self.gaps.get(self.count, 0)
-        if p and (seq != p[4]+step or not 0 < left-p[5] <= 75000000*step
-                  or not 0 < right-p[6] <= 75000000*step
-                  or (lr-p[7]) % 2**32 != step or (rr-p[8]) % 2**32 != step):
-            raise ValueError('Camera gap/nonmonotonic sequence')
+        if p:
+            if mono:
+                reference_step = (lr - p[7]) % 2**32
+                if (not 0 < seq-p[4] <= reference_step//2 or reference_step % 2 or
+                        not 0 < left-p[5] <= 250000000):
+                    raise ValueError('Nano camera gap/nonmonotonic sequence')
+                self.dropped_frames += reference_step//2 - 1
+            elif (seq != p[4]+step or not 0 < left-p[5] <= 75000000*step or
+                    not 0 < right-p[6] <= 75000000*step or
+                    (lr-p[7]) % 2**32 != step or (rr-p[8]) % 2**32 != step):
+                raise ValueError('Camera gap/nonmonotonic sequence')
         self.previous = h
         if self.first is None:
             self.first = left
@@ -176,6 +203,11 @@ class Validator:
         report = dict(pairs=self.count, imu_samples=self.samples, resolution=self.resolution,
                       camera_hz=(self.count-1)*1e9/(self.last-self.first),
                       imu_hz=(self.samples-1)*1e9/(self.imu_last-self.imu_first), camera_offset_ns=0)
+        if self.camera_count == 1:
+            if self.dropped_frames != self.meta.get('dropped_frames'):
+                raise ValueError('Nano camera drop count differs from the archive')
+            report['camera_count'] = 1
+            report['dropped_camera_frames'] = self.dropped_frames
         if self.gaps:
             report.update(dropped_camera_pairs=sum(self.gaps.values()),
                           source_camera_pairs=self.meta['recovery']['source_pairs'])
@@ -206,7 +238,8 @@ def write_bag(source, destination, *, validator=None, hashes=None, progress=None
     def header(t, frame):
         return Header(seq=0, stamp=Time(sec=t//10**9, nanosec=t % 10**9), frame_id=frame)
     with Writer(destination) as writer:
-        cams = [writer.add_connection(f'/cam{i}/image_raw', Image.__msgtype__, typestore=store) for i in range(2)]
+        count = validator.camera_count if validator else camera_count(metadata(source)[0])
+        cams = [writer.add_connection(f'/cam{i}/image_raw', Image.__msgtype__, typestore=store) for i in range(count)]
         inertial = writer.add_connection('/imu0', Imu.__msgtype__, typestore=store)
         def write_imu(t, v):
             covariance = np.zeros(9, dtype=np.float64)
@@ -234,7 +267,7 @@ def write_bag(source, destination, *, validator=None, hashes=None, progress=None
             while current and current[0] <= t:
                 write_imu(*current)
                 current = next(samples, None)
-            for i, pixels in enumerate((left, right)):
+            for i, pixels in enumerate((left, right)[:count]):
                 msg = Image(header(t, f'cam{i}'), h[3], h[2], 'mono8', 0, h[2], np.frombuffer(pixels, dtype=np.uint8))
                 writer.write(cams[i], t, store.serialize_ros1(msg, Image.__msgtype__))
             if progress:

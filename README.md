@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-TideConfigurator 是运行在电脑上的 TideSense 配置工具。SG2002 双目版支持预览、录制、标定和 SchurVINS 管理。Hi3516CV610 Nano 支持 SSH 硬件状态检查、单目预览和 OpenVINS 管理。
+TideConfigurator 是运行在电脑上的 TideSense 配置工具。SG2002 双目版支持预览、录制、标定和 SchurVINS 管理。Hi3516CV610 Nano 支持单目预览、图像与 IMU 录制、标定和 OpenVINS 管理。
 
 ## 功能
 
@@ -51,22 +51,24 @@ SSH 主机密钥与运行配置器的用户共用 `~/.ssh/known_hosts`；首次�
 
 在连接窗口选择 **TideSense Nano**，默认地址为 `192.168.123.98`。连接后可查看内核版本、NOR 根文件系统可用空间、OV9281 驱动绑定状态和 LSM6DSO 的 IIO 设备。刷入支持 SSH 的 Nano 固件后即可使用这些检查。
 
-1280×800 单目预览使用 Nano SDK 的 `preview` 目标生成的 `/usr/bin/tidesense_record`。安装板端包后可在网页启动和停止预览，界面会显示安装状态。程序复用现有 SSH 会话和 MJPEG 协议。
+640×400 单目预览使用 Nano SDK 的 `preview` 目标生成的 `/usr/bin/tidesense_record`。安装板端包后，在「相机标定」页启动或停止预览。程序复用现有 SSH 会话和 MJPEG 协议。
 
-- `--session --socket PATH --http-token TOKEN --width 1280 --height 800` 创建会话。
+- `--session --socket PATH --http-token TOKEN --width 640 --height 400` 创建会话。
 - `--relay PATH` 转发换行分隔的 JSON 命令。`status` 返回 `ok`、`state: "preview"` 和 `preview_port`，收到帧后附上 `sequence`、`width`、`height` 和 `camera_mask: 1`。`close` 结束会话并释放相机。
 - `GET /<TOKEN>/stream.mjpg` 提供单目 MJPEG 流，允许浏览器跨源加载。
 
 Nano 的“VIO 部署”页可上传、启动和停止实时 OpenVINS，并订阅原生 ROS 2 位姿和跟踪状态。启动时会关闭单目预览以释放相机。Nano 内核需支持 LSM6DSO IIO 和 IMU 触发的 FSIN。
 
-先按 Nano SDK 的 OpenVINS README 构建实时 `bundle/` 和 `ros2/`。准备当前 Nano 的 OpenVINS 标定目录，包含 `estimator_config.yaml`、`kalibr_imucam_chain.yaml` 和 `kalibr_imu_chain.yaml`。可在目录内放入 `camera.conf` 来设定曝光和图像方向。生成并上传发布包。
+先按 Nano SDK 的 OpenVINS README 构建实时 `bundle/` 和 `ros2/`。首次标定可用 `-` 生成仅含采集程序和默认估计器设置的发布包。已有标定时，传入解压后的 OpenVINS 标定目录，可附带 `estimator_config.yaml` 和 `camera.conf`。
 
 ```sh
 bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
-    /path/to/nano-calibration /path/to/nano-openvins.tar.gz
+    - /path/to/nano-openvins.tar.gz
 ```
 
-板端 SD 卡须挂载在 `/run/tidesense-openvins-sd`，安装和运行日志都在该卡的 `openvins/` 下。重新部署会安装发布包内的标定并备份原安装目录。查看实时轨迹时，需要在电脑端加载 ROS 2 环境。数据录制、网页标定和开机设置适用于双目版。
+板端 SD 卡须挂载在 `/run/tidesense-openvins-sd`。预览、录制和实时 OpenVINS 都采用 OV9281 原生 640×400 模式。上传更新后的发布包后，打开「相机标定」，实测屏幕 AprilGrid 的外缘跨度，录制带充分视角变化的单目图像和 IMU。录制会暂时关闭预览，保存到 SD 卡；取回电脑后选择实测 LSM6DSO 噪声 YAML，再启动 Kalibr 单目和相机–IMU 求解。
+
+在「标定记录」检查残差和报告，下载 `openvins-calibration.zip`，或在停止 VIO 后应用到 Nano。包内含 `kalibr_imucam_chain.yaml` 和 `kalibr_imu_chain.yaml`；采集时使用的 `camera.conf` 会随标定一起保存。安装和运行日志位于 SD 卡 `openvins/` 下。查看实时轨迹需要在电脑端加载 ROS 2 环境。
 
 ## 双目版使用
 

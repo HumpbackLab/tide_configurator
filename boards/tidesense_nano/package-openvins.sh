@@ -7,7 +7,8 @@ if [[ $# != 4 ]]; then
 fi
 bundle=$(realpath "$1")
 ros2=$(realpath "$2")
-config=$(realpath "$3")
+config=$3
+if [[ "$config" != - ]]; then config=$(realpath "$config"); fi
 output=$(realpath -m "$4")
 work=$(mktemp -d "$(dirname "$output")/.nano-openvins.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -20,9 +21,15 @@ install -m 0755 "$bundle/live/bin/openvins-camera-worker" "$release/live/bin/"
 cp -aL "$bundle/live/lib/tidesense-nano" "$release/live/lib/"
 cp -aL "$bundle/live/"{libexec,share} "$release/live/"
 cp -aL "$ros2" "$release/ros2"
-install -m 0644 "$config/"{estimator_config,kalibr_imucam_chain,kalibr_imu_chain}.yaml "$release/config/"
-if [[ -f "$config/camera.conf" ]]; then
-    install -m 0644 "$config/camera.conf" "$release/config/"
+if [[ "$config" != - && -f "$config/estimator_config.yaml" ]]; then
+    install -m 0644 "$config/estimator_config.yaml" "$release/config/"
+else
+    sed -E -e 's/^max_cameras:.*/max_cameras: 1/' -e 's/^use_stereo:.*/use_stereo: false/' \
+        -e 's/^max_slam:.*/max_slam: 0/' "$bundle/share/full120/estimator_config.yaml" > "$release/config/estimator_config.yaml"
+fi
+if [[ "$config" != - ]]; then
+    install -m 0644 "$config/"{kalibr_imucam_chain,kalibr_imu_chain}.yaml "$release/config/"
+    if [[ -f "$config/camera.conf" ]]; then install -m 0644 "$config/camera.conf" "$release/config/"; fi
 fi
 (
     cd "$release"

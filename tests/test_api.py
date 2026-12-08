@@ -183,7 +183,7 @@ def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
         }
         device.preview = MagicMock(return_value={'state': 'preview'})
         device.close_session = MagicMock()
-        device.request = MagicMock(return_value={'state': 'preview', 'sequence': 1, 'width': 1280, 'height': 800})
+        device.request = MagicMock(return_value={'state': 'preview', 'sequence': 1, 'width': 640, 'height': 400})
 
         device.vio_status = MagicMock(return_value={'state': 'stopped'})
         assert client.get('/api/vio/status').json() == {'state': 'stopped'}
@@ -191,14 +191,14 @@ def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
         device.close_session.assert_not_called()
         assert client.get('/api/camera/settings').status_code == 400
         assert client.post('/api/recordings', json={'kind': 'dataset'}).status_code == 400
-        assert client.post('/api/preview', json={'width': 640, 'height': 400}).status_code == 400
-        assert client.post('/api/preview', json={'width': 1280, 'height': 800}).status_code == 200
-        device.preview.assert_called_once_with(1280, 800)
+        assert client.post('/api/preview', json={'width': 640, 'height': 480}).status_code == 400
+        assert client.post('/api/preview', json={'width': 640, 'height': 400}).status_code == 200
+        device.preview.assert_called_once_with(640, 400)
         with client.websocket_connect('/api/events') as socket:
             frame = socket.receive_json()['frame']
             if frame is None:
                 frame = socket.receive_json()['frame']
-            assert frame == {'sequence': 1, 'width': 1280, 'height': 800, 'camera_mask': 1}
+            assert frame == {'sequence': 1, 'width': 640, 'height': 400, 'camera_mask': 1}
         assert client.delete('/api/preview').status_code == 200
         device.close_session.assert_called_once_with()
         assert client.get('/api/state').json()['frame'] is None

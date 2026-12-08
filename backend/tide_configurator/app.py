@@ -318,7 +318,11 @@ class State:
             while True:
                 started = asyncio.get_running_loop().time()
                 interval = .2
-                message = await asyncio.to_thread(self.device.request, {'command': 'status'})
+                mono_recording = self.active and self.device.board.id == 'tidesense_nano'
+                if mono_recording:
+                    message = await asyncio.to_thread(self.device.nano_capture_status)
+                else:
+                    message = await asyncio.to_thread(self.device.request, {'command': 'status'})
                 if self.active and message.get('recording_id') != self.active:
                     await asyncio.sleep(max(0, interval-(asyncio.get_running_loop().time()-started)))
                     continue
@@ -339,6 +343,9 @@ class State:
                             self.capture_error = item['error'] or '录制未通过完整性校验，请重新录制。'
                         self.active = None
                         self.save()
+                        if mono_recording:
+                            self.recorder = self.frame = None
+                            return
                     else:
                         item['status'] = message['state']
                 await asyncio.sleep(max(0, interval-(asyncio.get_running_loop().time()-started)))
@@ -429,6 +436,8 @@ class State:
 
     async def recover(self, identifier):
         original = self.capture(identifier)
+        if original.get('camera_count') == 1:
+            raise ValueError('Nano 录制校验失败后请重新取回或录制')
         if self.active or self.transfer_tasks:
             raise ValueError('请等待当前录制和数据准备结束')
         source = original.get('failed_download') or original.get('local') or original.get('import_source')
@@ -843,7 +852,7 @@ def create_app(workspace=None):
         service = request.app.state.console
         async with service.operation:
             mode = (body.width, body.height)
-            modes = {(1280, 800)} if service.device.board.camera_count == 1 else recording.RESOLUTIONS
+            modes = {(640, 400), (1280, 800)} if service.device.board.camera_count == 1 else recording.RESOLUTIONS
             if mode not in modes:
                 raise ValueError('当前板型不支持该采集尺寸')
             service.vio = await asyncio.to_thread(service.device.vio_status)
@@ -879,11 +888,15 @@ def create_app(workspace=None):
     async def start(body: Start, request: Request):
         service = request.app.state.console
         async with service.operation:
-            service.device.require_stereo()
             if body.kind == 'calibration':
                 target.configuration(body.board_width_mm)
             if service.active or service.transfer_tasks:
                 raise ValueError('请等待当前录制和数据取回完成')
+            nano = service.device.board.id == 'tidesense_nano'
+            if nano:
+                if not service.device.info.get('connected'):
+                    raise ValueError('请先连接设备')
+                await service.stop_poller()
             output, response = await asyncio.to_thread(service.device.start, body.kind, body.output, body.seconds)
             for item in service.captures:
                 if item.get('host') == service.device.info['host'] and item.get('remote') == output and not item.get('local'):
@@ -892,27 +905,33 @@ def create_app(workspace=None):
                            host=service.device.info['host'], status='preparing', pairs=0, elapsed=0,
                            created=datetime.now(timezone.utc).isoformat(), error='',
                            board_width_mm=body.board_width_mm if body.kind == 'calibration' else None)
+            if nano:
+                capture['camera_count'] = 1
             service.captures.append(capture)
             service.capture_error = ''
             service.active = capture['id']
             service.recorder = response
             service.save()
+            if nano:
+                service.frame = None
+                service.poller = asyncio.create_task(service.poll())
             return capture
 
     @app.post('/api/recordings/stop')
     async def stop(request: Request):
         device = request.app.state.console.device
-        device.require_stereo()
-        return await asyncio.to_thread(device.request, {'command': 'stop'})
+        return await asyncio.to_thread(device.stop_recording)
 
     @app.post('/api/captures/import')
     async def import_capture(body: ImportCapture, request: Request):
         service = request.app.state.console
         source = Path(body.path).expanduser().resolve(strict=True)
-        recording.metadata(source)
+        meta, _ = recording.metadata(source)
         capture = dict(id=uuid.uuid4().hex, kind='imported', local=None, remote=None, status='preparing',
                        pairs=0, elapsed=0, import_source=str(source),
                        created=datetime.now(timezone.utc).isoformat(), error='')
+        if recording.camera_count(meta) == 1:
+            capture['camera_count'] = 1
         service.captures.append(capture)
         progress = dict(status='running', stage='prepare', bytes=0, total=0, error='', speed_bps=0, frames=0, pairs=0, cached=False)
         service.transfers[capture['id']] = progress
@@ -945,7 +964,10 @@ def create_app(workspace=None):
             item = service.capture(body.capture_id)
             if item['status'] != 'complete' or not item.get('local'):
                 raise ValueError('请先停止录制、等待保存完成并将数据取回电脑')
-            return await service.jobs.start(Path(item['local']), body.lens, body.noise, body.board_width_mm, item.get('prepared'))
+            arguments = (Path(item['local']), body.lens, body.noise, body.board_width_mm, item.get('prepared'))
+            if (item.get('report') or {}).get('camera_count') == 1:
+                return await service.jobs.start(*arguments, camera_count=1)
+            return await service.jobs.start(*arguments)
 
     @app.post('/api/calibrations/{identifier}/cancel')
     async def cancel(identifier: str, request: Request):
@@ -961,7 +983,6 @@ def create_app(workspace=None):
     async def apply_calibration(identifier: str, request: Request):
         service = request.app.state.console
         async with service.operation:
-            service.device.require_stereo()
             service.device.require_vio()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备再应用标定配置')
@@ -975,8 +996,16 @@ def create_app(workspace=None):
             marker = result_dir / 'COMPLETE'
             if (job.get('id') != identifier or job.get('status') != 'complete' or
                     result_dir.is_symlink() or marker.is_symlink() or
-                    not marker.is_file() or config.is_symlink() or not config.is_file()):
+                    not marker.is_file()):
                 raise ValueError('只有已完成的标定结果可以应用到设备')
+            if (job.get('camera_count', 2) != service.device.board.camera_count):
+                raise ValueError('标定结果与当前设备板型不匹配')
+            if service.device.board.camera_count == 1:
+                result = await asyncio.to_thread(service.device.vio_apply_nano, result_dir)
+                service.vio = await asyncio.to_thread(service.device.vio_status)
+                return {'job_id': identifier, **result}
+            if config.is_symlink() or not config.is_file():
+                raise ValueError('标定结果中的 VIO 配置无效')
             parsed = yaml.safe_load(config.read_text())
             if (not isinstance(parsed, dict) or
                     not isinstance(parsed.get('cameras'), list) or
@@ -1000,7 +1029,7 @@ def create_app(workspace=None):
 
     @app.get('/api/calibrations/{identifier}/files/{name}')
     async def artifact(identifier: str, name: str, request: Request):
-        allowed = {'schurvins.yaml', 'report.md', 'calibration.json', 'dataset-camchain.yaml', 'dataset-imu.yaml',
+        allowed = {'schurvins.yaml', 'openvins-calibration.zip', 'report.md', 'calibration.json', 'dataset-camchain.yaml', 'dataset-imu.yaml',
                    'dataset-camchain-imucam.yaml', 'dataset-report-cam.pdf', 'dataset-report-imucam.pdf',
                    'dataset-results-cam.txt', 'dataset-results-imucam.txt'}
         if name not in allowed:

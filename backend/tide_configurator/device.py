@@ -39,6 +39,7 @@ class Device:
         self.control_lock = threading.RLock()
         self.info = {'connected': False}
         self.remote = None
+        self.nano_capture = None
         self.board = load_board(board_id)
 
     @property
@@ -325,7 +326,7 @@ class Device:
         if not self.client:
             raise RuntimeError('请先连接设备')
         if name not in {'vio-status.sh', 'vio-start.sh', 'vio-stop.sh',
-                        'vio-deploy.sh', 'vio-apply.sh'}:
+                        'vio-deploy.sh', 'vio-apply.sh', 'capture.sh'}:
             raise ValueError('未知板级脚本')
         nano_actions = {'vio-start.sh': 'start', 'vio-stop.sh': 'stop', 'vio-status.sh': 'status'}
         if self.board.id == 'tidesense_nano' and name in nano_actions:
@@ -475,6 +476,36 @@ class Device:
                 except OSError:
                     pass
                 raise
+
+    def vio_apply_nano(self, folder: Path):
+        from tide_calibration.openvins import CONFIG_FILES
+        with self.lock:
+            if self.board.id != 'tidesense_nano' or self.vio_status()['state'] != 'stopped':
+                raise ValueError('请连接 Nano 并停止实时采集')
+            install = str(PurePosixPath(self.board.vio).parent)
+            stage = install + '/.config-upload-' + uuid.uuid4().hex
+            names = [*CONFIG_FILES]
+            if (folder / 'camera.conf').is_file():
+                names.append('camera.conf')
+            sftp = self.client.open_sftp()
+            try:
+                sftp.mkdir(stage)
+                try:
+                    for name in names:
+                        path = folder / name
+                        if path.is_symlink() or not path.is_file():
+                            raise ValueError('Nano 标定文件缺失或无效')
+                        sftp.put(str(path), stage + '/' + name)
+                    result = self._board_script('vio-apply.sh', install, stage)
+                except Exception:
+                    try:
+                        self._remove_owned(sftp, stage)
+                    except OSError:
+                        pass
+                    raise
+            finally:
+                sftp.close()
+            return {'path': install + '/config', 'backup': result.removeprefix('backup ')}
 
     def vio_apply(self, config: Path):
         with self.lock:
@@ -761,7 +792,9 @@ class Device:
 
     def delete_recording(self, path, recording_id):
         """Remove one identified recording, never a shared workspace or another capture."""
-        self.require_stereo()
+        nano = self.board.id == 'tidesense_nano'
+        if nano and path != self._nano_capture_path(recording_id):
+            raise ValueError('Nano 录制路径与编号不匹配')
         remote = PurePosixPath(path)
         data_dir = PurePosixPath(self.board.data_dir)
         if (not remote.is_absolute() or '..' in remote.parts or
@@ -787,6 +820,8 @@ class Device:
                     raise ValueError('设备录制编号不匹配，拒绝删除')
                 allowed = {'COMPLETE', 'INCOMPLETE', 'camera-config.yaml', 'frames.bin',
                            'imu-source.yaml', 'imu.csv', 'metadata.yaml'}
+                if nano:
+                    allowed.update({'camera.conf', 'progress', 'progress.tmp'})
                 entries = sftp.listdir_attr(str(remote))
                 if any(entry.filename not in allowed or not stat.S_ISREG(entry.st_mode)
                        for entry in entries):
@@ -794,6 +829,11 @@ class Device:
                 for entry in entries:
                     sftp.remove(str(remote / entry.filename))
                 sftp.rmdir(str(remote))
+                if nano:
+                    try:
+                        sftp.remove(path + '.log')
+                    except FileNotFoundError:
+                        pass
             finally:
                 sftp.close()
 
@@ -823,6 +863,8 @@ class Device:
 
     def start(self, kind, output, seconds):
         with self.lock:
+            if self.board.id == 'tidesense_nano':
+                return self._start_nano_capture(seconds)
             self.require_stereo()
             current = self.request({'command': 'status'})
             if current['state'] != 'preview':
@@ -877,7 +919,80 @@ class Device:
             finally:
                 sftp.close()
 
+    def _nano_capture_path(self, identifier):
+        if not isinstance(identifier, str) or not re.fullmatch(r'[0-9a-f]{32}', identifier):
+            raise ValueError('无效的 Nano 录制编号')
+        mount = PurePosixPath(self.board.vio).parent.parent
+        return str(mount / 'tide-configurator-nano' / ('capture-' + identifier))
+
+    def _start_nano_capture(self, seconds):
+        if self.nano_capture or self.vio_status()['state'] != 'stopped':
+            raise ValueError('请先停止当前录制或 VIO')
+        self._close_session()
+        identifier = uuid.uuid4().hex
+        folder = self._nano_capture_path(identifier)
+        self._board_script('capture.sh', 'start', self.board.vio, folder, identifier,
+                           seconds, self.board.camera_settings)
+        self.nano_capture = (folder, identifier)
+        return folder, dict(state='recording', recording_id=identifier, pairs=0, elapsed=0)
+
+    def nano_capture_status(self):
+        with self.lock:
+            folder, identifier = self.nano_capture
+            lines = self._board_script('capture.sh', 'status', self.board.vio, folder, identifier).splitlines()
+            if lines[0] == 'recording':
+                frames, elapsed = lines[1].split()
+                return dict(state='recording', recording_id=identifier, pairs=int(frames), elapsed=float(elapsed))
+            self.nano_capture = None
+            if lines[0] == 'complete':
+                frames, elapsed = lines[1].split()
+                return dict(state='preview', recording_id=identifier, pairs=int(frames), elapsed=float(elapsed), complete=True)
+            return dict(state='preview', recording_id=identifier, pairs=0, elapsed=0, complete=False,
+                        error=lines[1] if len(lines) > 1 else 'Nano 录制进程已退出')
+
+    def stop_recording(self):
+        if self.board.id != 'tidesense_nano':
+            return self.request({'command': 'stop'})
+        with self.lock:
+            if not self.nano_capture:
+                raise ValueError('没有正在进行的 Nano 录制')
+            folder, identifier = self.nano_capture
+            self._board_script('capture.sh', 'stop', self.board.vio, folder, identifier)
+            return {'ok': True}
+
+    def _retrieve_nano(self, remote, local, progress, identifier):
+        if remote != self._nano_capture_path(identifier):
+            raise ValueError('Nano 录制路径与编号不匹配')
+        sftp = self.client.open_sftp()
+        try:
+            sftp.get_channel().settimeout(60)
+            entries = {item.filename: item for item in sftp.listdir_attr(remote)}
+            names = {'frames.bin', 'imu.csv', 'metadata.yaml', 'camera-config.yaml', 'imu-source.yaml'}
+            if 'camera.conf' in entries:
+                names.add('camera.conf')
+            if ('INCOMPLETE' in entries or not (names | {'COMPLETE'}) <= entries.keys() or
+                    any(not stat.S_ISREG(entries[name].st_mode) for name in (names | {'COMPLETE'}))):
+                raise ValueError('Nano 录制文件不完整')
+            local.mkdir()
+            (local / 'INCOMPLETE').touch()
+            total = sum(entries[name].st_size for name in names)
+            done = 0
+            for name in sorted(names):
+                sftp.get(f'{remote}/{name}', str(local / name),
+                         callback=lambda got, _total: progress(done + got, total))
+                size = (local / name).stat().st_size
+                if size != entries[name].st_size:
+                    raise RuntimeError('Nano 录制下载长度不一致')
+                done += size
+            if yaml.safe_load((local / 'camera-config.yaml').read_text()).get('recording_id') != identifier:
+                raise RuntimeError('Nano 录制编号不匹配')
+            (local / 'INCOMPLETE').rename(local / 'COMPLETE')
+        finally:
+            sftp.close()
+
     def retrieve(self, remote, local, progress, expected_id=None):
+        if self.board.id == 'tidesense_nano':
+            return self._retrieve_nano(remote, local, progress, expected_id)
         self.require_stereo()
         client = self.client
         report = progress

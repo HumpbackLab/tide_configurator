@@ -32,7 +32,7 @@ class Runtime:
                         '--cap-drop=all', '--security-opt=no-new-privileges',
                         self.image, 'python3', ENV_CHECK, '--check'], check=True)
 
-    def solve(self, output, stage, lens):
+    def solve(self, output, stage, lens, camera_count=2):
         command = ['podman', 'run', '--rm', '--init', '--network=none', '--cap-drop=all',
                    '--security-opt=no-new-privileges', '--env', 'PYTHONUNBUFFERED=1',
                    '--env', 'OMP_NUM_THREADS=2', '--env', 'OPENBLAS_NUM_THREADS=1',
@@ -41,8 +41,9 @@ class Runtime:
                    '--workdir', '/output', self.image, 'xvfb-run', '-a', 'rosrun', 'kalibr']
         if stage == 'cameras':
             command += ['kalibr_calibrate_cameras', '--bag', '/output/dataset.bag',
-                        '--target', '/output/target.yaml', '--topics', '/cam0/image_raw', '/cam1/image_raw',
-                        '--models', LENSES[lens], LENSES[lens], '--dont-show-report']
+                        '--target', '/output/target.yaml', '--topics',
+                        *(f'/cam{i}/image_raw' for i in range(camera_count)),
+                        '--models', *([LENSES[lens]] * camera_count), '--dont-show-report']
         elif stage == 'imucam':
             command += ['kalibr_calibrate_imu_camera', '--bag', '/output/dataset.bag',
                         '--cams', '/output/dataset-camchain.yaml', '--imu', '/output/imu.yaml',

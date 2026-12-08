@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calibrate TideSense stereo cameras and IMU from one complete raw recording."""
+"""Calibrate TideSense stereo or Nano mono cameras and IMU from a complete recording."""
 import argparse
 from datetime import datetime
 from pathlib import Path

@@ -7,7 +7,7 @@ import shutil
 
 import yaml
 
-from . import recording, prepared as preparation
+from . import openvins, recording, prepared as preparation
 from .kalibr import Runtime
 from .report import summarize
 from .schurvins import write_config
@@ -30,7 +30,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def noise_config(path):
+def noise_config(path, camera_count=2):
     document = yaml.safe_load(path.read_text())
     if not isinstance(document, dict):
         raise ValueError('IMU noise configuration must be a mapping')
@@ -41,7 +41,7 @@ def noise_config(path):
                 or not math.isfinite(value) or value <= 0):
             raise ValueError(f'IMU {key} must be a measured positive finite number (not null)')
         result[key] = value
-    if abs(result['update_rate'] - 200) > 10:
+    if abs(result['update_rate'] - (208 if camera_count == 1 else 200)) > 10:
         raise ValueError('TideSense requires IMU sampling near 200 Hz')
     return result
 
@@ -69,7 +69,8 @@ def calibrate(source, output, imu, target, lens, prepared=None):
         raise ValueError('Output must be outside the input recording')
     if output.exists():
         raise ValueError(f'Output already exists; choose a new directory: {output}')
-    noise = noise_config(imu)
+    camera_count = recording.camera_count(recording.metadata(source)[0])
+    noise = noise_config(imu, camera_count)
     check_target(target)
     runtime = Runtime()
     runtime.preflight()
@@ -78,11 +79,10 @@ def calibrate(source, output, imu, target, lens, prepared=None):
     import zstandard  # noqa: F401
     import rosbags.rosbag1  # noqa: F401
     print('[1/4] Prepare validated, hashed acquisition-time ROS1 bag', flush=True)
-    recording.metadata(source)
     output.mkdir()
     (output / 'INCOMPLETE').write_text('Calibration in progress\n')
     manifest = dict(source=str(source), lens=lens, imu_model='scale-misalignment',
-                    status='running', stage='export', quality='requires_review')
+                    status='running', stage='export', quality='requires_review', camera_count=camera_count)
     try:
         def progress(value):
             manifest['progress'] = value
@@ -90,13 +90,15 @@ def calibrate(source, output, imu, target, lens, prepared=None):
         save_json(output / 'calibration.json', manifest)
         prepared_result = preparation.prepare(source, prepared, progress)
         capture = prepared_result['report']
+        if camera_count == 1 and capture['resolution'] != [640, 400]:
+            raise ValueError('Nano OpenVINS calibration requires native 640x400 recordings')
         if capture['pairs'] < 20:
-            raise ValueError('At least 20 stereo pairs are required; this is not a quality guarantee')
+            raise ValueError('At least 20 captured frame sets are required')
         for src, name in ((imu, 'imu-original.yaml'), (target, 'target.yaml'),
                           (source / 'metadata.yaml', 'capture-metadata.yaml')):
             shutil.copyfile(src, output / name)
         (output / 'imu.yaml').write_text(yaml.safe_dump(noise, sort_keys=False))
-        for name in ('camera-config.yaml', 'imu-source.yaml'):
+        for name in ('camera-config.yaml', 'imu-source.yaml', 'camera.conf'):
             if (source / name).is_file():
                 shutil.copyfile(source / name, output / name)
         manifest['input_sha256'] = prepared_result['input_sha256']
@@ -109,28 +111,36 @@ def calibrate(source, output, imu, target, lens, prepared=None):
         save_json(output / 'calibration.json', manifest)
         preparation.materialize(prepared_result, output / 'dataset.bag', progress)
         save_json(output / 'capture.json', capture)
-        print('[2/4] Calibrate stereo cameras', flush=True)
+        print('[2/4] Calibrate cameras', flush=True)
         manifest['stage'] = 'cameras'
         save_json(output / 'calibration.json', manifest)
-        runtime.solve(output, 'cameras', lens)
+        if camera_count == 1:
+            runtime.solve(output, 'cameras', lens, camera_count=1)
+        else:
+            runtime.solve(output, 'cameras', lens)
         print('[3/4] Calibrate camera–IMU with scale-misalignment', flush=True)
         manifest['stage'] = 'imucam'
         save_json(output / 'calibration.json', manifest)
         runtime.solve(output, 'imucam', lens)
-        print('[4/4] Export SchurVINS configuration and summarize results', flush=True)
+        print('[4/4] Export VIO configuration and summarize results', flush=True)
         manifest['stage'] = 'summary'
         save_json(output / 'calibration.json', manifest)
         chain = yaml.safe_load((output / 'dataset-camchain-imucam.yaml').read_text())
         imu_result = yaml.safe_load((output / 'dataset-imu.yaml').read_text())
-        config, shifts = write_config(chain, imu_result, output / 'schurvins.yaml')
+        if camera_count == 1:
+            config, shifts = openvins.write_config(chain, imu_result, output)
+        else:
+            config, shifts = write_config(chain, imu_result, output / 'schurvins.yaml')
         manifest.update(summarize(output, lens, capture, config, shifts))
         manifest.update(status='complete', stage='complete')
         save_json(output / 'calibration.json', manifest)
         (output / 'INCOMPLETE').rename(output / 'COMPLETE')
     except (Exception, KeyboardInterrupt) as exc:
-        (output / 'schurvins.yaml').unlink(missing_ok=True)
+        for name in ('schurvins.yaml', openvins.ARCHIVE, *openvins.CONFIG_FILES):
+            (output / name).unlink(missing_ok=True)
         manifest.update(status='failed', error=str(exc) or type(exc).__name__)
         save_json(output / 'calibration.json', manifest)
         raise
-    print(f'Results: {output}\nReview: {output / "report.md"}\nConfiguration: {output / "schurvins.yaml"}')
+    artifact = openvins.ARCHIVE if camera_count == 1 else 'schurvins.yaml'
+    print(f'Results: {output}\nReview: {output / "report.md"}\nConfiguration: {output / artifact}')
     return manifest
