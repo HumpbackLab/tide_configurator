@@ -26,8 +26,8 @@ def frames(source, *, hasher=None, progress=None):
         f = _HashReader(stream, hasher, progress)
         magic = f.read(len(MAGIC))
         compressed = magic == b'TIDESENSE_ZST_V1\n'
-        mono = magic == MONO_MAGIC
-        if magic != MAGIC and not compressed and not mono:
+        legacy_mono = magic == MONO_MAGIC
+        if magic != MAGIC and not compressed and not legacy_mono:
             raise ValueError('Invalid archive magic')
         if compressed:
             import zstandard
@@ -35,7 +35,7 @@ def frames(source, *, hasher=None, progress=None):
         frame_index = 0
         while True:
             offset = f.tell()
-            if compressed or mono:
+            if compressed or legacy_mono:
                 length = f.read(4)
                 if not length:
                     return
@@ -47,7 +47,7 @@ def frames(source, *, hasher=None, progress=None):
                 data = f.read(size)
                 if len(data) != size:
                     raise ValueError('Truncated compressed record')
-                if mono:
+                if legacy_mono:
                     try:
                         codec = zlib.decompressobj()
                         data = codec.decompress(data, MAX_RECORD + 1)
@@ -75,10 +75,11 @@ def frames(source, *, hasher=None, progress=None):
                 raise ValueError('Truncated/invalid frame record; refuse export')
             h = HEADER.unpack_from(data)
             count = image_bytes(h)
-            if len(data) != HEADER.size + (1 if mono else 2) * count or mono != (h[6] == 0):
+            mono = h[6] == 0
+            if len(data) != HEADER.size + (1 if mono else 2) * count or (not compressed and mono != legacy_mono):
                 raise ValueError('Truncated/invalid frame record; refuse export')
             pixels = data[HEADER.size:]
-            if compressed or mono:
+            if compressed or legacy_mono:
                 import numpy as np
                 residual = np.frombuffer(pixels, dtype=np.uint8).reshape(-1, h[2])
                 pixels = np.cumsum(residual, axis=1, dtype=np.uint8).tobytes()

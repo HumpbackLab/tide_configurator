@@ -283,21 +283,61 @@ def test_nano_connects_without_a_preview_service(tmp_path, monkeypatch):
     assert device.execute.call_args_list[2].args == (['df', '-Pk', '/'],)
 
 
+@pytest.mark.parametrize(('mount_entry', 'mount'), [
+    ('/mnt/sdcard', '/mnt/sdcard'),
+    ('/run/tidesense-openvins-sd', '/run/tidesense-openvins-sd'),
+    (r'/media/Nano\040SD', '/media/Nano SD'),
+])
+def test_nano_capture_uses_the_mounted_card_for_all_commands(tmp_path, mount_entry, mount):
+    device = Device(tmp_path, 'tidesense_nano')
+    device.execute = MagicMock(return_value=f'/dev/mmcblk0p1 {mount_entry} vfat rw 0 0')
+    device.client = MagicMock()
+    sftp = device.client.open_sftp.return_value
+    sftp.lstat.side_effect = FileNotFoundError(errno.ENOENT, 'missing')
+    marker = sftp.open.return_value.__enter__.return_value
+    marker.read.return_value = b'TideConfigurator\n'
+    device.preview_url = '/api/preview/stream.mjpg?session=new'
+    device.request = MagicMock(side_effect=[{'state': 'preview'}, {'state': 'preparing'}, {'ok': True}])
+
+    folder, capture = device.start('calibration', None, 5)
+    assert folder == f'{mount}/tide-configurator/calibration'
+    assert capture['state'] == 'preparing'
+    command, = device.request.call_args.args
+    assert command == dict(command='start', output=folder, seconds=5, recording_id=command['recording_id'])
+    assert len(command['recording_id']) == 32
+    assert device.stop_recording()['ok']
+    device.request.assert_called_with({'command': 'stop'})
+    assert device.preview_url == '/api/preview/stream.mjpg?session=new'
+
+
+def test_nano_capture_requires_a_mounted_sd_device(tmp_path):
+    device = Device(tmp_path, 'tidesense_nano')
+    device.execute = MagicMock(return_value='tmpfs /run tmpfs rw 0 0\n/dev/root / jffs2 rw 0 0')
+    device.request = MagicMock()
+
+    with pytest.raises(RuntimeError, match='请先挂载 Nano 的 SD 卡'):
+        device.start('calibration', None, 5)
+
+    device.request.assert_not_called()
+
+
 def test_nano_launches_single_preview_without_an_imu_device(tmp_path):
     device = Device(tmp_path, 'tidesense_nano')
     device.client = MagicMock()
     device.info = {'connected': True, 'host': '192.168.123.98'}
-    device.execute = MagicMock()
+    device.execute = MagicMock(return_value='/dev/mmcblk0p1 /mnt/sdcard vfat rw 0 0')
     device.request = MagicMock(return_value={'state': 'preview', 'preview_port': 8123})
 
     device.preview(1280, 800)
 
-    device.execute.assert_called_once_with(['test', '-x', device.recorder_path])
+    assert [call.args[0] for call in device.execute.call_args_list] == [
+        ['test', '-x', device.recorder_path], ['cat', '/proc/mounts']]
     daemon = device.client.get_transport.return_value.open_session.return_value
     command = daemon.exec_command.call_args.args[0]
     assert '/usr/bin/tidesense_record --session' in command
     assert '--width 1280 --height 800' in command
     assert '--imu' not in command
+    assert 'TIDE_CAM_CONFIG_PATH=/mnt/sdcard/openvins/config/camera.conf' in command
     assert device.preview_url == '/api/preview/stream.mjpg?session=' + device.http_token
     assert device.http_base.startswith('http://192.168.123.98:8123/')
 

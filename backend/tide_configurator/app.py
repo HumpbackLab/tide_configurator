@@ -319,11 +319,7 @@ class State:
             while True:
                 started = asyncio.get_running_loop().time()
                 interval = .2
-                mono_recording = self.active and self.device.board.id == 'tidesense_nano'
-                if mono_recording:
-                    message = await asyncio.to_thread(self.device.nano_capture_status)
-                else:
-                    message = await asyncio.to_thread(self.device.request, {'command': 'status'})
+                message = await asyncio.to_thread(self.device.request, {'command': 'status'})
                 if self.active and message.get('recording_id') != self.active:
                     await asyncio.sleep(max(0, interval-(asyncio.get_running_loop().time()-started)))
                     continue
@@ -344,9 +340,6 @@ class State:
                             self.capture_error = item['error'] or '录制未通过完整性校验，请重新录制。'
                         self.active = None
                         self.save()
-                        if mono_recording:
-                            self.recorder = self.frame = None
-                            return
                     else:
                         item['status'] = message['state']
                 await asyncio.sleep(max(0, interval-(asyncio.get_running_loop().time()-started)))
@@ -916,11 +909,6 @@ def create_app(workspace=None):
                 target.configuration(body.board_width_mm)
             if service.active or service.transfer_tasks:
                 raise ValueError('请等待当前录制和数据取回完成')
-            nano = service.device.board.id == 'tidesense_nano'
-            if nano:
-                if not service.device.info.get('connected'):
-                    raise ValueError('请先连接设备')
-                await service.stop_poller()
             output, response = await asyncio.to_thread(service.device.start, body.kind, body.output, body.seconds)
             for item in service.captures:
                 if item.get('host') == service.device.info['host'] and item.get('remote') == output and not item.get('local'):
@@ -929,16 +917,13 @@ def create_app(workspace=None):
                            host=service.device.info['host'], status='preparing', pairs=0, elapsed=0,
                            created=datetime.now(timezone.utc).isoformat(), error='',
                            board_width_mm=body.board_width_mm if body.kind == 'calibration' else None)
-            if nano:
+            if service.device.board.camera_count == 1:
                 capture['camera_count'] = 1
             service.captures.append(capture)
             service.capture_error = ''
             service.active = capture['id']
             service.recorder = response
             service.save()
-            if nano:
-                service.frame = None
-                service.poller = asyncio.create_task(service.poll())
             return capture
 
     @app.post('/api/recordings/stop')

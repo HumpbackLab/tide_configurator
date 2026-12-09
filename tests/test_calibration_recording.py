@@ -80,6 +80,25 @@ class RecordingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Truncated'):
             r.validate(self.source)
 
+    def test_shared_zstd_recording_with_one_camera(self):
+        self.metadata.update(schema='tidesense-nano-dataset-v1', dropped_frames=0)
+        (self.source / 'metadata.yaml').write_text(yaml.safe_dump(self.metadata))
+        pixels = np.arange(640 * 400, dtype=np.uint8).reshape(400, 640)
+        residual = pixels.copy()
+        residual[:, 1:] = pixels[:, 1:] - pixels[:, :-1]
+        codec = zstandard.ZstdCompressor(write_checksum=True)
+        with (self.source / 'frames.bin').open('wb') as stream:
+            stream.write(b'TIDESENSE_ZST_V1\n')
+            for i in range(3):
+                header = r.HEADER.pack(0x54444341, 1, 640, 400, i+1, 10**9 + i*50_000_000,
+                                       0, 10 + 2*i, 0, 1, 0)
+                payload = codec.compress(header + residual.tobytes())
+                stream.write(len(payload).to_bytes(4, 'little') + payload)
+        self.assertEqual(r.validate(self.source)['camera_count'], 1)
+        for _, left, right in r.frames(self.source):
+            self.assertEqual(left, pixels.tobytes())
+            self.assertEqual(right, b'')
+
     def test_fast_zstd_preserves_raw_pixels_and_checksum(self):
         pixels = self.make_capture(640, 400, level=-3)
         self.assertEqual(r.validate(self.source)['pairs'], 3)

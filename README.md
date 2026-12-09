@@ -51,7 +51,7 @@ SSH 主机密钥与运行配置器的用户共用 `~/.ssh/known_hosts`；首次�
 
 在连接窗口选择 **TideSense Nano**，默认地址为 `192.168.123.98`。连接后可查看内核版本、NOR 根文件系统可用空间、OV9281 驱动绑定状态和 LSM6DSO 的 IIO 设备。刷入支持 SSH 的 Nano 固件后即可使用这些检查。
 
-640×400 单目预览使用 Nano SDK 的 `preview` 目标生成的 `/usr/bin/tidesense_record`。安装板端包后，在「相机标定」页启动或停止预览。程序复用现有 SSH 会话和 MJPEG 协议。
+Nano SDK 的 `preview` 目标为 Nano 编译 TideSense 共用的 `/usr/bin/tidesense_record`。安装板端包后，在「相机标定」页启动 640×400 预览。同一个 SSH 录制会话提供预览、录制、停止和取回数据。
 
 - `--session --socket PATH --http-token TOKEN --width 640 --height 400` 创建会话。
 - `--relay PATH` 转发换行分隔的 JSON 命令。`status` 返回 `ok`、`state: "preview"` 和 `preview_port`，收到帧后附上 `sequence`、`width`、`height` 和 `camera_mask: 1`。`close` 结束会话并释放相机。
@@ -66,7 +66,7 @@ bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
     - /path/to/nano-openvins.tar.gz
 ```
 
-板端 SD 卡须挂载在 `/run/tidesense-openvins-sd`。预览、录制和实时 OpenVINS 都采用 OV9281 原生 640×400 模式。上传更新后的发布包后，打开「相机标定」，实测屏幕 AprilGrid 的外缘跨度，录制带充分视角变化的单目图像和 IMU。录制会暂时关闭预览，保存到 SD 卡；取回电脑后选择实测 LSM6DSO 噪声 YAML，再启动 Kalibr 单目和相机–IMU 求解。
+TideConfigurator 自动识别 Nano 上已挂载的 SD 卡，例如 `/mnt/sdcard` 或 `/run/tidesense-openvins-sd`。在「相机标定」页启动预览，输入 AprilGrid 的实测外缘跨度，再开始录制。录制时画面继续更新，可以边看画面边从不同角度移动设备。图像和 IMU 保存到 SD 卡，取回电脑后选择实测 LSM6DSO 噪声 YAML，再启动 Kalibr 单目和相机–IMU 求解。
 
 在「标定记录」检查残差和报告，下载 `openvins-calibration.zip`，或在停止 VIO 后应用到 Nano。包内含 `kalibr_imucam_chain.yaml` 和 `kalibr_imu_chain.yaml`；采集时使用的 `camera.conf` 会随标定一起保存。安装和运行日志位于 SD 卡 `openvins/` 下。查看实时轨迹需要在电脑端加载 ROS 2 环境。
 

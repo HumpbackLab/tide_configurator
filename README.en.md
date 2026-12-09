@@ -80,7 +80,7 @@ bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
     - /path/to/nano-openvins.tar.gz
 ```
 
-Mount the Nano's SD card at `/run/tidesense-openvins-sd` and deploy the new release. Preview, recording, and live OpenVINS use the OV9281's native 640×400 mode. On the calibration page, measure the AprilGrid span and record the camera and IMU while moving the board through different viewpoints. The recorder closes preview while capturing to the SD card. Retrieve the session and provide measured LSM6DSO IMU-noise parameters to run monocular Kalibr calibration and camera–IMU calibration.
+TideConfigurator detects the Nano's mounted SD card, including at `/mnt/sdcard` or `/run/tidesense-openvins-sd`. On the calibration page, start preview, enter the measured AprilGrid span, and start recording. The shared recorder keeps the 640×400 preview live while saving camera and IMU data to the SD card. Use the preview while moving the board through different viewpoints. Retrieve the session and provide measured LSM6DSO IMU-noise parameters to run monocular Kalibr calibration and camera–IMU calibration.
 
 Review the reports and download `openvins-calibration.zip`, or stop VIO and apply the result from the calibration history. The archive contains the OpenVINS camera and IMU chains along with any camera settings used to capture the session. Releases and VIO logs go under `openvins/` on the SD card. Load the host's ROS 2 environment to view the live trajectory.
 

@@ -633,7 +633,7 @@ function App() {
   const recordingBusy =
     !!recorder &&
     ["preparing", "recording", "finalizing"].includes(recorder.state);
-  const preview = !!recorder && !(singleCamera && recordingBusy);
+  const preview = !!recorder;
   const partialPreview = !singleCamera && preview && !!state.frame && (state.frame.camera_mask ?? 3) !== 3;
   const capturesForBoard = state.captures.filter((c) => (c.camera_count ?? c.report?.camera_count ?? 2) === cameraCount);
   const candidates = capturesForBoard.filter((c) => c.status === "complete");
@@ -751,7 +751,7 @@ function App() {
         {partialPreview ? "单目预览 · 双目恢复后可录制" : preview ? "实时预览" : "预览未启动"}
         <span className="preview-divider" />
         <span>原始图像方向</span>
-        {!singleCamera && <span className="push-right">
+        <span className="push-right">
           {recording ? (
             <>
               <span className="record-dot" /> REC {formatTime(recorder.elapsed)}
@@ -759,17 +759,13 @@ function App() {
           ) : (
             "预览采样目标 5 Hz"
           )}
-        </span>}
+        </span>
       </div>
       {singleCamera && <div className="vio-panel-footer">
-        <button className="button secondary" disabled={!connected || !!busy || recordingBusy || (!preview &&
-          (!state.device.nano?.preview_service || ["running", "external"].includes(state.vio?.state || "")))}
-          onClick={() => preview
-            ? action("close-preview", () => api("/preview", undefined, "DELETE"))
-            : action("preview", () => api("/preview", { width: 640, height: 400 }))}>
-          {preview ? <Square size={15} /> : <Play size={16} />}
-          {preview ? "停止预览" : "启动预览"}
-        </button>
+        {preview && <button className="button secondary" disabled={!connected || !!busy || recordingBusy}
+          onClick={() => action("close-preview", () => api("/preview", undefined, "DELETE"))}>
+          <Square size={15} /> 停止预览
+        </button>}
         <button className="button light" disabled={!connected || !!busy}
           onClick={() => action("nano-status", () => api("/device/nano-status", undefined, "GET"))}>
           刷新设备状态
@@ -1113,15 +1109,13 @@ function App() {
                       {error || state.error}
                     </p>
                   )}
-                  {!preview && !singleCamera ? (
+                  {!preview ? (
                     <button
                       className="button secondary full"
                       disabled={!online || !connected || !!busy}
                       onClick={() =>
                         action("preview", () => {
-                          const [width, height] = resolution
-                            .split("x")
-                            .map(Number);
+                          const [width, height] = (singleCamera ? "640x400" : resolution).split("x").map(Number);
                           return api("/preview", { width, height });
                         })
                       }
@@ -1185,7 +1179,6 @@ function App() {
                   <p className="field-hint">
                     {recordingBusy
                       ? `${recorder.pairs} ${singleCamera ? "帧" : "对"}图像已提交 · 停止后等待写盘完成`
-                      : singleCamera ? "录制开始时会关闭预览，图像和 IMU 保存到 Nano 的 SD 卡。"
                       : tab === "calibration"
                         ? "标定使用专用临时目录，下次标定录制时重建。"
                         : "保存原始图像和 IMU，无损压缩，不运行 VIO。"}
