@@ -44,8 +44,8 @@ class Connect(BaseModel):
 
 
 class Preview(BaseModel):
-    width: int = 640
-    height: int = 400
+    width: int | None = Field(default=None, gt=0, le=4096)
+    height: int | None = Field(default=None, gt=0, le=4096)
 
 
 class CameraSettings(BaseModel):
@@ -841,13 +841,21 @@ def create_app(workspace=None):
                 if filename:
                     filename.unlink(missing_ok=True)
 
+    @app.get('/api/camera/capture-profile')
+    async def capture_profile(request: Request):
+        device = request.app.state.console.device
+        if not device.info.get('connected'):
+            raise ValueError('请先连接设备')
+        return await asyncio.to_thread(device.capture_profile)
+
     @app.post('/api/preview')
     async def preview(body: Preview, request: Request):
         service = request.app.state.console
         async with service.operation:
-            mode = (body.width, body.height)
-            modes = {(640, 400), (1280, 800)} if service.device.board.camera_count == 1 else recording.RESOLUTIONS
-            if mode not in modes:
+            if (body.width is None) != (body.height is None):
+                raise ValueError('请同时提供采集宽度和高度')
+            if body.width is not None and [body.width, body.height] not in (
+                    await asyncio.to_thread(service.device.capture_profile))['modes']:
                 raise ValueError('当前板型不支持该采集尺寸')
             service.vio = await asyncio.to_thread(service.device.vio_status)
             if service.vio['state'] not in ('stopped', 'unsupported'):

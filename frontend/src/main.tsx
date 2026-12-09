@@ -553,7 +553,13 @@ function App() {
   const [rebootedHost, setRebootedHost] = useState("");
   const [error, setError] = useState("");
   const [lens, setLens] = useState("wide");
-  const [resolution, setResolution] = useState("640x400");
+  const [resolution, setResolution] = useState("");
+  const [captureProfile, setCaptureProfile] = useState<{
+    default_mode: [number, number];
+    modes: [number, number][];
+    camera_hz: number;
+    imu_hz: number;
+  }>();
   const [seconds, setSeconds] = useState(120);
   const [output, setOutput] = useState("");
   const [noise, setNoise] = useState("");
@@ -614,10 +620,21 @@ function App() {
     };
   }, [logId]);
   useEffect(() => {
-    if (state.frame && !singleCamera) {
-      setResolution(`${state.frame.width}x${state.frame.height}`);
-    }
-  }, [state.frame?.width, state.frame?.height, singleCamera]);
+    let alive = true;
+    setCaptureProfile(undefined);
+    setResolution("");
+    if (!connected) return;
+    fetch("/api/camera/capture-profile")
+      .then((response) => response.ok ? response.json() : null)
+      .then((profile) => {
+        if (!alive || !profile) return;
+        setCaptureProfile(profile);
+        setResolution(profile.default_mode.join("x"));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [connected, state.device.host, state.device.board]);
+  const previewResolution = state.frame ? `${state.frame.width}x${state.frame.height}` : "";
   useEffect(() => {
     if (!connected || deviceReconnecting || (tab !== "vio" && tab !== "results")) return;
     const refresh = () => fetch("/api/vio/status").catch(() => {});
@@ -1054,14 +1071,13 @@ function App() {
                   <span>采集尺寸</span>
                   <div className="select-wrap">
                     <select
-                      value={singleCamera ? "640x400" : resolution}
-                      disabled={singleCamera || preview || !!busy}
+                      value={previewResolution || resolution}
+                      disabled={!captureProfile || preview || !!busy}
                       onChange={(e) => setResolution(e.target.value)}
                     >
-                      {singleCamera ? <option value="640x400">640 × 400</option> : <>
-                        <option value="640x400">640 × 400</option>
-                        <option value="640x480">640 × 480</option>
-                      </>}
+                      {captureProfile?.modes.map(([width, height]) => (
+                        <option key={`${width}x${height}`} value={`${width}x${height}`}>{width} × {height}</option>
+                      )) ?? <option value={previewResolution}>{previewResolution.replace("x", " × ") || "设备默认"}</option>}
                     </select>
                     <ChevronDown size={15} />
                   </div>
@@ -1069,11 +1085,11 @@ function App() {
                 <div className="readonly-pair">
                   <div>
                     <span>相机同步</span>
-                    <strong>硬件 · 约 20 Hz</strong>
+                    <strong>{captureProfile ? `硬件 · ${captureProfile.camera_hz} Hz` : "设备设置"}</strong>
                   </div>
                   <div>
                     <span>IMU 采样</span>
-                    <strong>{singleCamera ? "208 Hz" : "200 Hz"}</strong>
+                    <strong>{captureProfile ? `${captureProfile.imu_hz} Hz` : "设备设置"}</strong>
                   </div>
                 </div>
                 <label className="field">
@@ -1115,8 +1131,8 @@ function App() {
                       disabled={!online || !connected || !!busy}
                       onClick={() =>
                         action("preview", () => {
-                          const [width, height] = (singleCamera ? "640x400" : resolution).split("x").map(Number);
-                          return api("/preview", { width, height });
+                          const [width, height] = resolution.split("x").map(Number);
+                          return api("/preview", resolution ? { width, height } : {});
                         })
                       }
                     >

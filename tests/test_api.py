@@ -183,6 +183,10 @@ def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
             'preview_service': False, 'sensor_bound': True, 'accelerometer': True, 'gyroscope': True,
         }
         device.preview = MagicMock(return_value={'state': 'preview'})
+        device.capture_profile = MagicMock(return_value={
+            'default_mode': [640, 400], 'modes': [[640, 400], [1280, 800]],
+            'camera_hz': 20.8, 'imu_hz': 208, 'camera_count': 1,
+        })
         device.close_session = MagicMock()
         device.request = MagicMock(return_value={'state': 'preview', 'sequence': 1, 'width': 640, 'height': 400})
 
@@ -192,6 +196,7 @@ def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
         device.close_session.assert_not_called()
         assert client.get('/api/camera/settings').status_code == 400
         assert client.post('/api/recordings', json={'kind': 'dataset'}).status_code == 400
+        assert client.get('/api/camera/capture-profile').json()['imu_hz'] == 208
         assert client.post('/api/preview', json={'width': 640, 'height': 480}).status_code == 400
         assert client.post('/api/preview', json={'width': 640, 'height': 400}).status_code == 200
         device.preview.assert_called_once_with(640, 400)

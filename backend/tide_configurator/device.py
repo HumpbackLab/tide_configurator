@@ -690,7 +690,17 @@ class Device:
             url = self.http_base + '/stream.mjpg'
         return build_opener(ProxyHandler({})).open(url, timeout=5)
 
-    def preview(self, width=640, height=400):
+    def capture_profile(self):
+        profile = json.loads(self.execute([self.recorder_path, '--camera-profile']))
+        modes = profile.get('modes') if isinstance(profile, dict) else None
+        if (not isinstance(modes, list) or not modes or
+                any(not isinstance(mode, list) or len(mode) != 2 or
+                    any(type(size) is not int or not 0 < size <= 4096 for size in mode) for mode in modes) or
+                profile.get('default_mode') not in modes):
+            raise ValueError('设备返回了无效的采集能力')
+        return profile
+
+    def preview(self, width=None, height=None):
         with self.lock:
             if self.remote:
                 try:
@@ -745,15 +755,7 @@ class Device:
             try:
                 arguments = [self.recorder_path, '--file-server' if files_only else '--session',
                              '--socket', remote + '/control.sock', '--http-token', self.http_token]
-                if not files_only and self.board.camera_count == 2:
-                    script = ('for n in /sys/bus/iio/devices/iio:device*; do '
-                              '[ "$(cat "$n/name" 2>/dev/null)" = ' + shlex.quote(self.board.imu_name) + ' ] '
-                              '&& printf "/dev/%s\\n" "${n##*/}" && exit 0; done; exit 1')
-                    imu = self.execute(['sh', '-c', script])
-                    if not imu.startswith('/dev/iio:device') or '\n' in imu:
-                        raise RuntimeError(f'没有找到 {self.board.imu_name.upper()} IMU')
-                    arguments += ['--imu', imu]
-                if not files_only:
+                if not files_only and width is not None and height is not None:
                     arguments += ['--width', str(width), '--height', str(height)]
                 # Dropbear's non-login PATH omits /sbin, where SDK devmem lives.
                 environment = ['env', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin']
@@ -860,9 +862,9 @@ class Device:
                 if not isinstance(config, dict) or config.get('recording_id') != recording_id:
                     raise ValueError('设备录制编号不匹配，拒绝删除')
                 allowed = {'COMPLETE', 'INCOMPLETE', 'camera-config.yaml', 'frames.bin',
-                           'imu-source.yaml', 'imu.csv', 'metadata.yaml'}
+                           'imu-source.yaml', 'imu.csv', 'metadata.yaml', 'camera.conf'}
                 if nano:
-                    allowed.update({'camera.conf', 'progress', 'progress.tmp'})
+                    allowed.update({'progress', 'progress.tmp'})
                 entries = sftp.listdir_attr(str(remote))
                 if any(entry.filename not in allowed or not stat.S_ISREG(entry.st_mode)
                        for entry in entries):
@@ -993,7 +995,7 @@ class Device:
             authorized = True
             names = {'frames.bin', 'imu.csv', 'metadata.yaml', 'camera-config.yaml', 'imu-source.yaml'}
             files = manifest.get('files', [])
-            if self.board.camera_count == 1 and any(f.get('name') == 'camera.conf' for f in files):
+            if any(f.get('name') == 'camera.conf' for f in files):
                 names.add('camera.conf')
             if (len(files) != len(names) or {f.get('name') for f in files} != names
                     or any(type(f.get('size')) is not int or f['size'] <= 0 for f in files)):

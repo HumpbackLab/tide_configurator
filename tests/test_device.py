@@ -347,18 +347,16 @@ def test_nano_launches_single_preview_without_an_imu_device(tmp_path):
     assert device.http_base.startswith('http://192.168.123.98:8123/')
 
 
-def test_missing_imu_releases_session_directory(tmp_path):
+def test_stereo_recorder_discovers_imu_without_configurator_probing(tmp_path):
     device = Device(tmp_path)
     device.client = MagicMock()
-    sftp = device.client.open_sftp.return_value
-    sftp.listdir_attr.return_value = []
-    sftp.stat.side_effect = FileNotFoundError
-    device.execute = lambda args: 'unexpected-device'
-    with pytest.raises(RuntimeError, match='没有找到 SC7U22'):
-        device.preview()
-    assert device.remote is None and device.daemon is None
-    sftp.rmdir.assert_called_once()
-    sftp.put.assert_not_called()
+    device.info = {'connected': True, 'host': '192.168.123.99'}
+    device.execute = MagicMock()
+    device.request = MagicMock(return_value={'state': 'preview', 'preview_port': 8123})
+    device.preview()
+    device.execute.assert_called_once_with(['test', '-x', device.recorder_path])
+    command = device.daemon.exec_command.call_args.args[0]
+    assert '--session' in command and '--imu' not in command and '--width' not in command
 
 
 def test_missing_device_recorder_does_not_create_session(tmp_path):
