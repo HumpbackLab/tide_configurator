@@ -914,6 +914,7 @@ class Device:
             if current['state'] != 'preview':
                 raise RuntimeError('录制器正在录制或保存，请等待完成')
             root = str(data_dir / 'tide-configurator')
+            recording_id = uuid.uuid4().hex
             sftp = self.client.open_sftp()
             try:
                 try:
@@ -936,15 +937,7 @@ class Device:
                 if owner != b'TideConfigurator\n':
                     raise RuntimeError('设备工作目录不属于 TideConfigurator')
                 if kind == 'calibration':
-                    output = root + '/calibration'
-                    try:
-                        entry = sftp.lstat(output)
-                    except IOError:
-                        entry = None
-                    if entry:
-                        if not stat.S_ISDIR(entry.st_mode):
-                            raise RuntimeError('标定工作路径不是目录')
-                        self._remove_owned(sftp, output)
+                    output = root + '/calibration-' + recording_id
                 elif not output:
                     output = root + '/dataset-' + time.strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6]
                 else:
@@ -960,7 +953,7 @@ class Device:
                         pass
                     else:
                         raise RuntimeError('数据集目录已存在，请指定新路径')
-                response = self.request({'command': 'start', 'output': output, 'seconds': seconds, 'recording_id': uuid.uuid4().hex})
+                response = self.request({'command': 'start', 'output': output, 'seconds': seconds, 'recording_id': recording_id})
                 return output, response
             finally:
                 sftp.close()

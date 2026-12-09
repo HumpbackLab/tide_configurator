@@ -125,12 +125,20 @@ def metadata(source):
         raise ValueError('Dataset is incomplete; refuse to present it as a valid dataset')
     data = (source / 'metadata.yaml').read_bytes()
     meta = yaml.safe_load(data)
-    if not isinstance(meta, dict) or meta.get('schema') not in ('tidesense-dataset-v1', 'tidesense-dataset-v2', 'tidesense-nano-dataset-v1') or not meta.get('complete'):
+    if not isinstance(meta, dict) or meta.get('schema') not in (
+        'tidesense-dataset-v1', 'tidesense-dataset-v2', 'tidesense-nano-dataset-v1', 'tidesense-dataset-v3'
+    ) or not meta.get('complete'):
         raise ValueError('Invalid metadata schema/completion')
+    camera_count(meta)
     return meta, data
 
 
 def camera_count(meta):
+    if meta.get('schema') == 'tidesense-dataset-v3':
+        count = meta.get('camera_count')
+        if type(count) is not int or count not in (1, 2):
+            raise ValueError('Invalid recording camera count')
+        return count
     return 1 if meta.get('schema') == 'tidesense-nano-dataset-v1' else 2
 
 
@@ -138,10 +146,15 @@ class Validator:
     def __init__(self, meta):
         self.meta = meta
         self.camera_count = camera_count(meta)
+        self.normalized = meta.get('schema') == 'tidesense-dataset-v3'
+        self.gap_limit_ns = meta.get('camera_gap_limit_ns') if self.normalized else None
+        if self.normalized and (type(self.gap_limit_ns) is not int or not 0 < self.gap_limit_ns <= 250000000):
+            raise ValueError('Invalid camera gap limit')
         self.first = self.last = self.previous = self.resolution = None
         self.imu_first = self.imu_last = None
         self.count = self.samples = 0
         self.dropped_frames = 0
+        self.dropped_capture_frames = self.dropped_queue_frames = 0
         self.gaps = {}
         recovery = meta.get('recovery')
         if recovery:
@@ -164,13 +177,22 @@ class Validator:
         if self.resolution != [width, height]:
             raise ValueError('Resolution changed within recording')
         mono = self.camera_count == 1
-        if not left or (mono and (right or rr or (width, height) not in ((640, 400), (1280, 800)))) or (
+        if not left or (mono and (right or rr or (not self.normalized and (width, height) not in ((640, 400), (1280, 800))))) or (
                 not mono and (not right or abs(right-left) > 20000000)):
             raise ValueError('Invalid camera timestamp/skew')
         p = self.previous
         step = 1+self.gaps.get(self.count, 0)
         if p:
-            if mono:
+            if self.normalized:
+                source_step = (lr-p[7]) % 2**32
+                queue_step = seq-p[4]
+                gap_limit = self.gap_limit_ns*step
+                if (not step <= queue_step <= source_step < 2**31 or not 0 < left-p[5] <= gap_limit or
+                        (not mono and ((rr-p[8]) % 2**32 != source_step or not 0 < right-p[6] <= gap_limit))):
+                    raise ValueError('Camera gap/nonmonotonic sequence')
+                self.dropped_capture_frames += source_step-queue_step
+                self.dropped_queue_frames += queue_step-step
+            elif mono:
                 reference_step = (lr - p[7]) % 2**32
                 if (not 0 < seq-p[4] <= reference_step//2 or reference_step % 2 or
                         not 0 < left-p[5] <= 250000000):
@@ -204,7 +226,14 @@ class Validator:
         report = dict(pairs=self.count, imu_samples=self.samples, resolution=self.resolution,
                       camera_hz=(self.count-1)*1e9/(self.last-self.first),
                       imu_hz=(self.samples-1)*1e9/(self.imu_last-self.imu_first), camera_offset_ns=0)
-        if self.camera_count == 1:
+        if self.normalized:
+            drops = dict(dropped_capture_frames=self.dropped_capture_frames, dropped_queue_frames=self.dropped_queue_frames,
+                         dropped_frames=self.dropped_capture_frames+self.dropped_queue_frames)
+            if any(type(self.meta.get(key)) is not int or self.meta[key] != value for key, value in drops.items()):
+                raise ValueError('Camera drop count differs from the archive')
+            report.update(camera_count=self.camera_count, dropped_camera_frames=drops['dropped_frames'],
+                          dropped_capture_frames=self.dropped_capture_frames, dropped_queue_frames=self.dropped_queue_frames)
+        elif self.camera_count == 1:
             if self.dropped_frames != self.meta.get('dropped_frames'):
                 raise ValueError('Nano camera drop count differs from the archive')
             report['camera_count'] = 1

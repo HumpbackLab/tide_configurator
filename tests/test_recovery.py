@@ -15,7 +15,14 @@ def damage(source, index):
     size=struct.unpack_from('<I',data,offset)[0];data[offset+4+size-1]^=1;path.write_bytes(data)
 
 
-def test_recovery_preserves_pixels_times_imu_and_original_bytes(source, tmp_path):
+@pytest.mark.parametrize('normalized', [False, True])
+def test_recovery_preserves_pixels_times_imu_and_original_bytes(source, tmp_path, normalized):
+    if normalized:
+        path = source/'metadata.yaml'
+        meta = yaml.safe_load(path.read_bytes())
+        meta.update(schema='tidesense-dataset-v3', camera_count=2, camera_gap_limit_ns=75000000,
+                    dropped_frames=0, dropped_capture_frames=0, dropped_queue_frames=0)
+        path.write_text(yaml.safe_dump(meta))
     good=list(recording.frames(source));damage(source,1)
     original={p.name:p.read_bytes() for p in source.iterdir()}
     destination=tmp_path/'recovered'
@@ -31,7 +38,7 @@ def test_recovery_preserves_pixels_times_imu_and_original_bytes(source, tmp_path
     assert prepared.prepare(destination,tmp_path/'cache')['report']['dropped_camera_pairs']==1
     # Removing the explicit provenance must restore strict camera checks.
     meta.pop('recovery');(destination/'metadata.yaml').write_text(yaml.safe_dump(meta))
-    with pytest.raises(ValueError,match='Camera gap'):
+    with pytest.raises(ValueError,match='Camera (gap|drop count)'):
         recording.validate(destination)
 
 

@@ -300,11 +300,16 @@ def test_nano_capture_uses_the_mounted_card_for_all_commands(tmp_path, mount_ent
     device.request = MagicMock(side_effect=[{'state': 'preview'}, {'state': 'preparing'}, {'ok': True}])
 
     folder, capture = device.start('calibration', None, 5)
-    assert folder == f'{mount}/tide-configurator/calibration'
     assert capture['state'] == 'preparing'
     command, = device.request.call_args.args
+    assert folder == f"{mount}/tide-configurator/calibration-{command['recording_id']}"
     assert command == dict(command='start', output=folder, seconds=5, recording_id=command['recording_id'])
     assert len(command['recording_id']) == 32
+    device.request.side_effect = [{'state': 'preview'}, {'state': 'preparing'}, {'ok': True}]
+    next_folder, _ = device.start('calibration', None, 5)
+    assert next_folder != folder
+    sftp.remove.assert_not_called()
+    sftp.rmdir.assert_not_called()
     assert device.stop_recording()['ok']
     device.request.assert_called_with({'command': 'stop'})
     assert device.preview_url == '/api/preview/stream.mjpg?session=new'

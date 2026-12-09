@@ -1180,7 +1180,7 @@ function App() {
                     {recordingBusy
                       ? `${recorder.pairs} ${singleCamera ? "帧" : "对"}图像已提交 · 停止后等待写盘完成`
                       : tab === "calibration"
-                        ? "标定使用专用临时目录，下次标定录制时重建。"
+                        ? "每次标定录制都会保存到独立目录。"
                         : "保存原始图像和 IMU，无损压缩，不运行 VIO。"}
                   </p>
                 </div>
