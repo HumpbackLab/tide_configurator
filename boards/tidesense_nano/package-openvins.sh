@@ -25,6 +25,7 @@ if [[ "$config" != - && -f "$config/estimator_config.yaml" ]]; then
     install -m 0644 "$config/estimator_config.yaml" "$release/config/"
 else
     sed -E -e 's/^max_cameras:.*/max_cameras: 1/' -e 's/^use_stereo:.*/use_stereo: false/' \
+        -e 's/^(calib_cam_(extrinsics|intrinsics|timeoffset):)[[:space:]]*true/\1 false/' \
         -e 's/^max_slam:.*/max_slam: 0/' "$bundle/share/full120/estimator_config.yaml" > "$release/config/estimator_config.yaml"
 fi
 if [[ "$config" != - ]]; then
