@@ -100,8 +100,9 @@ def test_connect_uses_user_known_hosts(tmp_path, monkeypatch, cached, hashed, po
         server_socket.close()
 
 
-def test_camera_settings_use_sftp_without_device_helper(tmp_path):
-    device = Device(tmp_path)
+@pytest.mark.parametrize('board_id', ['tidesense', 'tidesense_nano'])
+def test_camera_settings_use_sftp_without_device_helper(tmp_path, board_id):
+    device = Device(tmp_path, board_id)
     device.client = MagicMock()
     files = {}
     updated_recorder = False
@@ -128,6 +129,10 @@ def test_camera_settings_use_sftp_without_device_helper(tmp_path):
     recorder_help = 'TIDE_CAM_CONFIG_PATH'
 
     def execute(args):
+        if args == ['cat', '/proc/mounts']:
+            return '/dev/mmcblk0p1 /mnt/sdcard vfat rw 0 0'
+        if args == ['mountpoint', '-q', '/mnt/sdcard']:
+            return ''
         if args == [device.recorder_path, '--help']:
             return recorder_help if updated_recorder else 'old recorder'
         if args[:2] == ['mkdir', '-p']:
@@ -148,6 +153,18 @@ def test_camera_settings_use_sftp_without_device_helper(tmp_path):
     assert device.camera_settings() == dict(
         exposure_max_us=700, left_inverted=False, right_inverted=False,
         source='file', path=device.board.camera_settings)
+    if board_id == 'tidesense_nano':
+        with pytest.raises(ValueError, match='10..50000'):
+            device.camera_settings_save(9)
+        with pytest.raises(ValueError, match='右目'):
+            device.camera_settings_save(500, right_inverted=True)
+        saved = device.camera_settings_save(10, left_inverted=True)
+        assert saved['left_inverted'] and not saved['right_inverted']
+        assert files[device.board.camera_settings] == (
+            b'# edited on device\nexposure_max_us=10\nleft_inverted=1\n')
+        assert not device.camera_settings_save(500, left_inverted=False)['left_inverted']
+        assert files[device.board.camera_settings] == b'# edited on device\nexposure_max_us=500\n'
+        return
     with pytest.raises(RuntimeError, match='版本过旧'):
         device.camera_settings_save(1200, left_inverted=True)
     recorder_help += ' left_inverted right_inverted'
@@ -166,9 +183,20 @@ def test_camera_settings_use_sftp_without_device_helper(tmp_path):
         device.camera_settings()
 
 
-def test_reboot_reconnects_and_waits_for_new_boot_id(tmp_path, monkeypatch):
-    device = Device(tmp_path)
-    connection = device._connection = ('192.168.123.99', 22, 'root', '', 'tidesense')
+def test_nano_camera_settings_never_write_to_unmounted_sd(tmp_path):
+    device = Device(tmp_path, 'tidesense_nano')
+    device.client = MagicMock()
+    device.execute = MagicMock(return_value='tmpfs /run tmpfs rw 0 0')
+    with pytest.raises(RuntimeError, match='请先挂载 Nano 的 SD 卡'):
+        device.camera_settings_save(500)
+    device.execute.assert_called_once_with(['cat', '/proc/mounts'])
+    device.client.open_sftp.assert_not_called()
+
+
+@pytest.mark.parametrize('board_id', ['tidesense', 'tidesense_nano'])
+def test_reboot_reconnects_and_waits_for_new_boot_id(tmp_path, monkeypatch, board_id):
+    device = Device(tmp_path, board_id)
+    connection = device._connection = (device.board.default_host, 22, 'root', '', board_id)
     old_client = device.client = MagicMock()
     old_client.get_transport.return_value.is_active.side_effect = [True, False]
     new_client = MagicMock()
@@ -271,7 +299,8 @@ def test_nano_connects_without_a_preview_service(tmp_path, monkeypatch):
     monkeypatch.setattr('pathlib.Path.home', lambda: tmp_path)
     device = Device(tmp_path)
     device.execute = MagicMock(side_effect=[
-        '5.10.221', 'armv7l', '/dev/mtdblock3 8192 4096 4096 50% /',
+        '5.10.221', 'armv7l', '/dev/mmcblk0p1 /mnt/sdcard vfat rw 0 0',
+        '/dev/mmcblk0p1 8192 4096 4096 50% /mnt/sdcard',
         'accelerometer\ngyroscope',
     ])
 
@@ -280,7 +309,21 @@ def test_nano_connects_without_a_preview_service(tmp_path, monkeypatch):
     assert info['connected'] and info['board'] == 'tidesense_nano'
     assert info['camera_count'] == 1 and info['free_bytes'] == 4096 * 1024
     assert info['nano'] == dict(preview_service=False, sensor_bound=False, accelerometer=True, gyroscope=True)
-    assert device.execute.call_args_list[2].args == (['df', '-Pk', '/'],)
+    disk_command, = device.execute.call_args_list[3].args
+    assert disk_command[-1] == '/mnt/sdcard' and 'mountpoint' in disk_command[2]
+
+
+def test_nano_missing_sd_card_does_not_report_nor_space(tmp_path):
+    device = Device(tmp_path, 'tidesense_nano')
+    device.info = {'connected': True, 'free_bytes': 1234}
+    device.execute = MagicMock(side_effect=['preview_service', ''])
+    assert device.nano_status()['preview_service']
+    assert device.info['free_bytes'] is None
+    device.execute.side_effect = ['preview_service', '/dev/mmcblk0p1 /media/card vfat rw 0 0',
+                                  '/dev/mmcblk0p1 8192 4096 4096 50% /media/card']
+    device.nano_status()
+    assert device.execute.call_args.args[0][-1] == '/media/card'
+    assert device.info['free_bytes'] == 4096 * 1024
 
 
 @pytest.mark.parametrize(('mount_entry', 'mount'), [
@@ -326,23 +369,26 @@ def test_nano_capture_requires_a_mounted_sd_device(tmp_path):
     device.request.assert_not_called()
 
 
-def test_nano_launches_single_preview_without_an_imu_device(tmp_path):
+@pytest.mark.parametrize('mount', ['/mnt/sdcard', '/media/card'])
+def test_nano_launches_single_preview_without_an_imu_device(tmp_path, mount):
     device = Device(tmp_path, 'tidesense_nano')
     device.client = MagicMock()
     device.info = {'connected': True, 'host': '192.168.123.98'}
-    device.execute = MagicMock(return_value='/dev/mmcblk0p1 /mnt/sdcard vfat rw 0 0')
+    device.execute = MagicMock(return_value=f'/dev/mmcblk0p1 {mount} vfat rw 0 0')
     device.request = MagicMock(return_value={'state': 'preview', 'preview_port': 8123})
 
     device.preview(1280, 800)
 
-    assert [call.args[0] for call in device.execute.call_args_list] == [
-        ['test', '-x', device.recorder_path], ['cat', '/proc/mounts']]
+    device.execute.assert_any_call(['test', '-x', device.recorder_path])
+    snapshot = device.remote + '/camera.conf'
+    assert device.execute.call_args.args[0][-2:] == [f'{mount}/openvins/config/camera.conf', snapshot]
     daemon = device.client.get_transport.return_value.open_session.return_value
     command = daemon.exec_command.call_args.args[0]
+    assert 'TIDE_CAM_CONFIG_PATH=' + snapshot in command
     assert '/usr/bin/tidesense_record --session' in command
     assert '--width 1280 --height 800' in command
     assert '--imu' not in command
-    assert 'TIDE_CAM_CONFIG_PATH=/mnt/sdcard/openvins/config/camera.conf' in command
+    device.execute.assert_any_call(['cat', '/proc/mounts'])
     assert device.preview_url == '/api/preview/stream.mjpg?session=' + device.http_token
     assert device.http_base.startswith('http://192.168.123.98:8123/')
 

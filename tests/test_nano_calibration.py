@@ -4,6 +4,8 @@ import zipfile
 import zlib
 
 import numpy as np
+import pytest
+import zstandard
 from rosbags.rosbag1 import Reader
 from rosbags.typesys import Stores, get_typestore
 import yaml
@@ -12,28 +14,44 @@ from tide_calibration import openvins, recording
 from tide_calibration.pipeline import calibrate
 
 
-def mono_recording(folder):
+def mono_recording(folder, shared=False):
     folder.mkdir()
     start = 1_000_000_000
     frames = [i for i in range(21) if i != 4]
     with (folder / 'frames.bin').open('wb') as out:
-        out.write(recording.MONO_MAGIC)
+        out.write(b'TIDESENSE_ZST_V1\n' if shared else recording.MONO_MAGIC)
+        encode = zstandard.ZstdCompressor(write_checksum=True).compress if shared else zlib.compress
         for index in frames:
             stamp = start + index * 50_000_000
             header = recording.HEADER.pack(0x54444341, 1, 640, 400, index + 1, stamp, 0,
-                                           2 * index + 2, 0, 1, 0)
-            data = zlib.compress(header + (b'\x17' + bytes(639)) * 400)
+                                           index + 1 if shared else 2 * index + 2, 0, 1, 0)
+            data = encode(header + (b'\x17' + bytes(639)) * 400)
             out.write(struct.pack('<I', len(data)) + data)
     times = list(range(start - 5_000_000, start + 1_010_000_000, 5_000_000))
     (folder / 'imu.csv').write_text(''.join(f'{t},0,0,0,0,0,9.81\n' for t in times))
-    (folder / 'metadata.yaml').write_text(yaml.safe_dump(dict(schema='tidesense-nano-dataset-v1',
-        complete=True, pairs=len(frames), imu_samples=len(times), width=640, height=400, dropped_frames=1)))
+    meta = dict(schema='tidesense-nano-dataset-v1', complete=True, pairs=len(frames),
+                imu_samples=len(times), width=640, height=400, dropped_frames=1)
+    if shared:
+        meta.update(schema='tidesense-dataset-v3', camera_count=1, camera_gap_limit_ns=250000000,
+                    dropped_queue_frames=1, dropped_capture_frames=0)
+    (folder / 'metadata.yaml').write_text(yaml.safe_dump(meta))
     (folder / 'COMPLETE').touch()
 
 
-def test_mono_pipeline_emits_one_camera_bag_and_openvins_zip(tmp_path, monkeypatch):
+def test_shared_recording_rejects_wrong_drop_counts(tmp_path):
+    source = tmp_path / 'shared'
+    mono_recording(source, True)
+    meta = recording.metadata(source)[0]
+    meta.update(dropped_queue_frames=0, dropped_capture_frames=1)
+    (source / 'metadata.yaml').write_text(yaml.safe_dump(meta))
+    with pytest.raises(ValueError, match='drop count'):
+        recording.validate(source)
+
+
+@pytest.mark.parametrize('shared', [True, False])
+def test_mono_pipeline_emits_one_camera_bag_and_openvins_zip(tmp_path, monkeypatch, shared):
     source = tmp_path / 'mono'
-    mono_recording(source)
+    mono_recording(source, shared)
     (source / 'camera.conf').write_text('left_inverted=1\n')
     assert recording.validate(source)['dropped_camera_frames'] == 1
     noise_data = dict(update_rate=212.15, accelerometer_noise_density=.01, accelerometer_random_walk=.001,

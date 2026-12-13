@@ -41,8 +41,9 @@ def noise_config(path, camera_count=2):
                 or not math.isfinite(value) or value <= 0):
             raise ValueError(f'IMU {key} must be a measured positive finite number (not null)')
         result[key] = value
-    if abs(result['update_rate'] - (208 if camera_count == 1 else 200)) > 10:
-        raise ValueError('TideSense requires IMU sampling near 200 Hz')
+    rate = 208 if camera_count == 1 else 200
+    if abs(result['update_rate'] - rate) > 10:
+        raise ValueError(f'Expected IMU sampling near {rate} Hz')
     return result
 
 

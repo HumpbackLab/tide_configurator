@@ -54,11 +54,7 @@ class Device:
         if self.board.vio is None:
             raise ValueError(f'{self.board.model} 不支持 VIO')
 
-    def _vio_board(self, *, require_sd=False):
-        board = self.board
-        if board.id != 'tidesense_nano':
-            return board
-        configured_mount = PurePosixPath(board.vio).parent.parent
+    def _nano_sd_mount(self, board):
         mounts = []
         for line in self.execute(['cat', '/proc/mounts']).splitlines():
             fields = line.split()
@@ -68,17 +64,26 @@ class Device:
             mount = PurePosixPath(target)
             if mount.is_absolute() and mount != PurePosixPath('/') and '..' not in mount.parts:
                 mounts.append(mount)
-        if configured_mount in mounts:
+        configured = PurePosixPath(board.data_dir)
+        return configured if configured in mounts else next(iter(mounts), None)
+
+    def _vio_board(self, *, require_sd=False):
+        board = self.board
+        if board.id != 'tidesense_nano':
             return board
-        if not mounts:
+        mount = self._nano_sd_mount(board)
+        if mount is None:
             if require_sd:
                 raise RuntimeError('请先挂载 Nano 的 SD 卡')
             return board
-        paths = {}
+        configured_mount = PurePosixPath(board.data_dir)
+        if mount == configured_mount:
+            return board
+        paths = {'data_dir': str(mount)}
         for field in ('vio', 'vio_config', 'vio_output', 'camera_settings'):
             path = PurePosixPath(getattr(board, field))
             if path.is_relative_to(configured_mount):
-                paths[field] = str(mounts[0] / path.relative_to(configured_mount))
+                paths[field] = str(mount / path.relative_to(configured_mount))
         return replace(board, **paths)
 
     def _startup(self, *arguments):
@@ -106,20 +111,20 @@ class Device:
 
     def camera_settings(self):
         with self.lock:
-            self.require_stereo()
-            values, _ = self._read_camera_settings()
+            path = self._vio_board().camera_settings
+            values, _ = self._read_camera_settings(path)
             return {'exposure_max_us': int(values.get('exposure_max_us', '500')),
                     'left_inverted': values.get('left_inverted') == '1',
                     'right_inverted': values.get('right_inverted') == '1',
                     'source': 'file' if 'exposure_max_us' in values else 'default',
-                    'path': self.board.camera_settings}
+                    'path': path}
 
-    def _read_camera_settings(self):
+    def _read_camera_settings(self, path):
         client = self.client
         with self._ssh_deadline(client):
             sftp = client.open_sftp()
             try:
-                with sftp.open(self.board.camera_settings, 'rb') as source:
+                with sftp.open(path, 'rb') as source:
                     data = source.read(4097)
             except OSError as exc:
                 if exc.errno != errno.ENOENT:
@@ -158,13 +163,24 @@ class Device:
     def camera_settings_save(self, exposure_max_us: int,
                              left_inverted: bool | None = None, right_inverted: bool | None = None):
         with self.lock:
-            self.require_stereo()
-            if type(exposure_max_us) is not int or not 1 <= exposure_max_us <= 50000:
-                raise ValueError('自动曝光上限必须在 1..50000 µs 之间')
+            nano = self.board.id == 'tidesense_nano'
+            minimum = 10 if nano else 1
+            if type(exposure_max_us) is not int or not minimum <= exposure_max_us <= 50000:
+                raise ValueError(f'自动曝光上限必须在 {minimum}..50000 µs 之间')
+            if nano:
+                if right_inverted:
+                    raise ValueError('Nano 是单目相机，不支持右目倒置')
+                right_inverted = False
+            board = self._vio_board(require_sd=True)
+            if nano:
+                try:
+                    self.execute(['mountpoint', '-q', board.data_dir])
+                except RuntimeError as exc:
+                    raise RuntimeError('Nano SD 卡未挂载，无法保存相机设置') from exc
             help_text = self.execute([self.recorder_path, '--help'])
             if 'TIDE_CAM_CONFIG_PATH' not in help_text:
                 raise RuntimeError('设备录制器版本过旧，请先更新后再修改曝光上限')
-            values, preserved = self._read_camera_settings()
+            values, preserved = self._read_camera_settings(board.camera_settings)
             values['exposure_max_us'] = str(exposure_max_us)
             for key, enabled in (('left_inverted', left_inverted), ('right_inverted', right_inverted)):
                 if enabled is not None:
@@ -172,12 +188,13 @@ class Device:
                 # An omitted key means normal orientation and is accepted by older recorders.
                 if values.get(key) == '0':
                     del values[key]
-            if ('left_inverted' in values or 'right_inverted' in values) and 'left_inverted' not in help_text:
+            # Nano's tide_cam maps left_inverted to its only sensor. Its help lists only the config path.
+            if not nano and ('left_inverted' in values or 'right_inverted' in values) and 'left_inverted' not in help_text:
                 raise RuntimeError('设备录制器版本过旧，请先更新后再设置相机倒置')
             contents = '\n'.join(preserved + [f'{key}={value}' for key, value in values.items()]) + '\n'
             if len(contents) > 4096:
                 raise RuntimeError('设备相机设置文件过长')
-            destination = self.board.camera_settings
+            destination = board.camera_settings
             parent = str(PurePosixPath(destination).parent)
             temporary = str(PurePosixPath(parent) / ('.camera.conf.' + uuid.uuid4().hex + '.tmp'))
             self.execute(['mkdir', '-p', parent])
@@ -601,12 +618,26 @@ class Device:
         return {name: name in result for name in
                 ('preview_service', 'sensor_bound', 'accelerometer', 'gyroscope')}
 
+    def _recording_free_bytes(self, board: Board):
+        if board.id == 'tidesense_nano':
+            # An empty mount directory lives on NOR and must not count as recording space.
+            mount = self._nano_sd_mount(board)
+            if mount is None:
+                return None
+            disk = self.execute(['sh', '-c', 'if mountpoint -q "$1"; then df -Pk "$1"; fi',
+                                 'sh', str(mount)])
+            if not disk:
+                return None
+        else:
+            disk = self.execute(['df', '-Pk', board.data_dir])
+        return int(disk.splitlines()[-1].split()[3]) * 1024
+
     def nano_status(self):
         with self.lock:
             if not self.info.get('connected') or self.board.id != 'tidesense_nano':
                 raise ValueError('请先连接 TideSense Nano')
             status = self._nano_status(self.board)
-            self.info = {**self.info, 'nano': status}
+            self.info = {**self.info, 'nano': status, 'free_bytes': self._recording_free_bytes(self.board)}
             return status
 
     def connect(self, host, port, username, password, board_id='tidesense'):
@@ -630,12 +661,12 @@ class Device:
                 architecture = self.execute(['uname', '-m'])
                 if architecture != board.architecture:
                     raise RuntimeError(f'板型 {board.id} 需要 {board.architecture}，设备报告 {architecture}')
-                disk = self.execute(['df', '-Pk', board.data_dir]).splitlines()[-1].split()
+                free_bytes = self._recording_free_bytes(board)
                 nano = self._nano_status(board) if board.id == 'tidesense_nano' else None
                 key = client.get_transport().get_remote_server_key()
                 info = dict(connected=True, host=host, port=port, username=username,
                             board=board.id, model=board.model, architecture=architecture, kernel=kernel,
-                            camera_count=board.camera_count, free_bytes=int(disk[3]) * 1024,
+                            camera_count=board.camera_count, free_bytes=free_bytes,
                             fingerprint='SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('='))
                 if nano is not None:
                     info['nano'] = nano
@@ -770,7 +801,15 @@ class Device:
                 # Dropbear's non-login PATH omits /sbin, where SDK devmem lives.
                 environment = ['env', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin']
                 if not files_only:
-                    environment.append('TIDE_CAM_CONFIG_PATH=' + self._vio_board().camera_settings)
+                    settings = self._vio_board().camera_settings
+                    if self.board.id == 'tidesense_nano':
+                        # The recorder copies camera.conf at record time, but applies it at preview start.
+                        # Keep the active settings stable if the user edits the next session's settings.
+                        snapshot = remote + '/camera.conf'
+                        self.execute(['sh', '-ec', 'if [ -f "$1" ]; then cp "$1" "$2"; fi',
+                                      'sh', settings, snapshot])
+                        settings = snapshot
+                    environment.append('TIDE_CAM_CONFIG_PATH=' + settings)
                 command = shlex.join(environment + arguments)
                 self.daemon = self.client.get_transport().open_session()
                 self.daemon.exec_command('exec ' + command + ' > ' + shlex.quote(remote + '/session.log') + ' 2>&1')
@@ -915,14 +954,17 @@ class Device:
         return fallback, False
 
     def _recording_data_dir(self):
-        if self.board.id == 'tidesense_nano':
-            return PurePosixPath(self._vio_board(require_sd=True).vio).parent.parent
-        return PurePosixPath(self.board.data_dir)
+        return PurePosixPath(self._vio_board(require_sd=True).data_dir)
 
     def start(self, kind, output, seconds):
         with self.lock:
             data_dir = self._recording_data_dir()
-            current = self.request({'command': 'status'})
+            if self.board.id == 'tidesense_nano' and not self.preview_url:
+                if self.vio_status()['state'] != 'stopped':
+                    raise ValueError('请先停止 VIO')
+                current = self.preview()
+            else:
+                current = self.request({'command': 'status'})
             if current['state'] != 'preview':
                 raise RuntimeError('录制器正在录制或保存，请等待完成')
             root = str(data_dir / 'tide-configurator')

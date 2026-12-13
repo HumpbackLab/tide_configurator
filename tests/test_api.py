@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import asyncio
@@ -214,12 +215,32 @@ def test_import_is_readonly_persists_and_rejects_incomplete(tmp_path):
         assert response.status_code == 400
 
 
+def test_nano_camera_settings_use_shared_api_without_stereo_controls(tmp_path):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        device = client.app.state.console.device
+        device.board = load_board('tidesense_nano')
+        device.info = {'connected': True, 'board': device.board.id}
+        device.execute = MagicMock(return_value='/dev/mmcblk0p1 /mnt/sdcard vfat rw 0 0')
+        device._read_camera_settings = MagicMock(return_value=({}, []))
+        endpoint = '/api/camera/settings'
+        assert client.get(endpoint).json()['exposure_max_us'] == 500
+        assert client.post(endpoint, json={'exposure_max_us': 5}).status_code == 400
+        assert client.post(endpoint, json={'exposure_max_us': 500, 'right_inverted': True}).status_code == 400
+        options = {'exposure_max_us': 600, 'left_inverted': True}
+        device.camera_settings_save = MagicMock(return_value=options)
+        assert client.post(endpoint, json=options).json() == options
+        device.camera_settings_save.assert_called_once_with(600, True, None)
+        assert client.get('/api/startup/settings').status_code == 400
+
+
 def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
     with TestClient(create_app(tmp_path / 'workspace')) as client:
         device = client.app.state.console.device
         device.board = load_board('tidesense_nano')
         device.info = {'connected': True, 'board': device.board.id}
-        device.execute = MagicMock(return_value='sensor_bound\naccelerometer\ngyroscope')
+        device.execute = MagicMock(side_effect=lambda args: (
+            '' if args == ['cat', '/proc/mounts'] else 'sensor_bound\naccelerometer\ngyroscope'
+        ))
         assert client.get('/api/device/nano-status').json() == {
             'preview_service': False, 'sensor_bound': True, 'accelerometer': True, 'gyroscope': True,
         }
@@ -235,7 +256,6 @@ def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
         assert client.get('/api/vio/status').json() == {'state': 'stopped'}
         assert client.post('/api/vio/start', json={'images': True}).status_code == 400
         device.close_session.assert_not_called()
-        assert client.get('/api/camera/settings').status_code == 400
         assert client.post('/api/recordings', json={'kind': 'dataset'}).status_code == 400
         assert client.get('/api/camera/capture-profile').json()['imu_hz'] == 208
         assert client.post('/api/preview', json={'width': 640, 'height': 480}).status_code == 400
@@ -249,6 +269,58 @@ def test_nano_preview_uses_single_camera_status_and_pose_only_vio(tmp_path):
         assert client.delete('/api/preview').status_code == 200
         device.close_session.assert_called_once_with()
         assert client.get('/api/state').json()['frame'] is None
+
+
+@pytest.mark.parametrize('already_previewing', [True, False])
+def test_nano_recording_keeps_preview_session(tmp_path, already_previewing):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        service = client.app.state.console
+        d = service.device
+        d.board = load_board('tidesense_nano')
+        d.info = dict(connected=True, board=d.board.id, host='nano')
+        d.client = MagicMock()
+        d.vio_status = MagicMock(return_value={'state': 'stopped'})
+        d.execute = MagicMock(return_value='/dev/mmcblk0p1 /mnt/sdcard vfat rw 0 0')
+        sftp = d.client.open_sftp.return_value
+        sftp.lstat.side_effect = FileNotFoundError(errno.ENOENT, 'missing')
+        sftp.open.return_value.__enter__.return_value.read.return_value = b'TideConfigurator\n'
+        d._close_session = MagicMock()
+        status = dict(state='preview', sequence=1, width=640, height=400, pairs=0, elapsed=0)
+
+        def launch(width, height):
+            d.remote = '/tmp/session'
+            d.http_token = 'test-preview'
+            return d._preview_info(dict(status, preview_port=8000))
+
+        def request(msg):
+            if msg['command'] == 'start':
+                assert msg['output'].startswith('/mnt/sdcard/tide-configurator/dataset-')
+                assert len(msg['recording_id']) == 32
+                status.update(state='recording', recording_id=msg['recording_id'])
+            if msg['command'] == 'stop':
+                status.update(state='preview', pairs=22, elapsed=1., complete=True)
+            return dict(status, preview_port=8000)
+
+        d._launch = MagicMock(side_effect=launch)
+        d.request = MagicMock(side_effect=request)
+        if already_previewing:
+            assert client.post('/api/preview', json={}).status_code == 200
+        result = client.post('/api/recordings', json={'kind': 'dataset', 'seconds': 0})
+        assert result.status_code == 200
+        url = '/api/preview/stream.mjpg?session=test-preview'
+        assert client.get('/api/state').json()['preview_url'] == url
+        assert client.post('/api/recordings/stop').status_code == 200
+        with client.websocket_connect('/api/events') as socket:
+            for _ in range(15):
+                snapshot = socket.receive_json()
+                if snapshot['captures'][0]['status'] == 'complete':
+                    break
+        assert snapshot['captures'][0]['status'] == 'complete'
+        assert snapshot['preview_url'] == url
+        assert snapshot['frame']['camera_mask'] == 1
+        d._launch.assert_called_once_with(None, None)
+        d._close_session.assert_not_called()
+        d.client = None
 
 
 def test_nano_preview_is_relayed_without_reencoding(tmp_path, monkeypatch):

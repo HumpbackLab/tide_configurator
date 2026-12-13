@@ -751,7 +751,6 @@ def create_app(workspace=None):
     async def camera_settings_save(body: CameraSettings, request: Request):
         service = request.app.state.console
         async with service.operation:
-            service.device.require_stereo()
             if service.reconnecting_device is not None:
                 raise HTTPException(409, '设备正在重新连接，请稍候')
             if not service.device.info.get('connected'):
@@ -927,6 +926,9 @@ def create_app(workspace=None):
                 target.configuration(body.board_width_mm)
             if service.active or service.transfer_tasks:
                 raise ValueError('请等待当前录制和数据取回完成')
+            nano = service.device.board.id == 'tidesense_nano'
+            if nano and not service.device.info.get('connected'):
+                raise ValueError('请先连接设备')
             output, response = await asyncio.to_thread(service.device.start, body.kind, body.output, body.seconds)
             for item in service.captures:
                 if item.get('host') == service.device.info['host'] and item.get('remote') == output and not item.get('local'):
@@ -942,6 +944,8 @@ def create_app(workspace=None):
             service.active = capture['id']
             service.recorder = response
             service.save()
+            if nano and (not service.poller or service.poller.done()):
+                service.poller = asyncio.create_task(service.poll())
             return capture
 
     @app.post('/api/recordings/stop')

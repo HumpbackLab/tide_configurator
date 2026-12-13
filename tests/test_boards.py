@@ -17,6 +17,7 @@ def test_nano_uses_arm32_and_openvins_on_the_sd_card():
     assert board.architecture == 'armv7l'
     assert board.default_host == '192.168.123.98'
     assert board.camera_count == 1
+    assert board.data_dir == '/mnt/sdcard'
     assert board.vio == '/mnt/sdcard/openvins/run-board.sh'
     assert board.vio_config == '/mnt/sdcard/openvins/config/estimator_config.yaml'
     assert board.vio_output == '/mnt/sdcard/openvins/results'

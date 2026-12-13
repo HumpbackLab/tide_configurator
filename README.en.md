@@ -58,12 +58,13 @@ development server or running only the API. Before running calibration for the f
 ## TideSense Nano
 
 Select **TideSense Nano** in the connection dialog. The default address is `192.168.123.98`.
-An SSH-enabled Nano firmware can report its kernel version, free space on the NOR root filesystem,
-OV9281 driver binding, and LSM6DSO IIO device status.
+An SSH-enabled Nano firmware can report its kernel version, available space on the SD card, and missing LSM6DSO devices. Hover over the image sync status to check the OV9281 kernel driver binding.
 
-The Nano SDK's `preview` target builds `/usr/bin/tidesense_record` for 640×400 single-camera preview.
-After installing the board package, start or stop preview from the Camera Calibration page. Preview
+Nano preview and recording share `/usr/bin/tidesense_record` built from `scripts/dataset`. Install a version that supports the `start` and `stop` commands.
+After installing the board package, start preview from the setup panel on either the Camera Calibration or Dataset Capture page. Disconnecting the device or starting VIO closes the preview. Preview
 uses the existing SSH session and MJPEG protocol.
+
+Settings lets you cap exposure (10–50000 µs, default 500 µs), rotate the image by 180°, and reboot the Nano. The SD card stores the settings in `/mnt/sdcard/openvins/config/camera.conf`. The single camera uses `left_inverted=1` for rotation. Changes take effect on the next capture session. If preview is active, disconnect, reconnect, and start preview again. Use a calibration that matches the image orientation.
 
 - `--session --socket PATH --http-token TOKEN --width 640 --height 400` starts a session.
 - `--relay PATH` forwards newline-delimited JSON commands. `status` returns `ok`, `state: "preview"`,
@@ -81,7 +82,7 @@ bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
     - /path/to/nano-openvins.tar.gz
 ```
 
-At boot, `S93sdcard` mounts the Nano's SD card at `/mnt/sdcard`. TideConfigurator deploys OpenVINS to `/mnt/sdcard/openvins`. Preview, recording, and live OpenVINS use the OV9281's native 640×400 mode. On the calibration page, start preview, enter the measured AprilGrid span, and start recording. The shared recorder keeps the 640×400 preview live while saving camera and IMU data to the SD card. Use the preview while moving the board through different viewpoints. Retrieve the session and provide measured LSM6DSO IMU-noise parameters to run monocular Kalibr calibration and camera–IMU calibration.
+At boot, `S93sdcard` mounts the Nano's SD card at `/mnt/sdcard`. TideConfigurator deploys OpenVINS to `/mnt/sdcard/openvins`. The recorder reports the available preview and recording resolutions. Select the OV9281's native 640×400 mode for calibration with live OpenVINS. On the calibration page, measure the AprilGrid span and record the camera and IMU while moving the board through different viewpoints. As on TideSense, start the preview, check the image, then start recording. Stop manually or wait for the timer to expire. Preview runs at about 2 fps during capture and returns to about 5 fps after capture. TideConfigurator detects the mounted SD card and saves images and IMU samples under `tide-configurator/`, using a separate directory for each calibration recording. Retrieve the session and provide measured LSM6DSO IMU-noise parameters to run monocular Kalibr calibration and camera–IMU calibration.
 
 Review the reports and download `openvins-calibration.zip`, or stop VIO and apply the result from the calibration history. The archive contains the OpenVINS camera and IMU chains along with any camera settings used to capture the session. Releases and VIO logs go under `openvins/` on the SD card. Load the host's ROS 2 environment to view the live trajectory.
 
@@ -134,7 +135,7 @@ default; set `SCHUR_ROS=0` to disable publishing.
 
 Calibration uses the `scale-misalignment` IMU model. Recordings and calibration results are saved in
 the project's `data/` directory by default.
-Camera settings are saved to `/mnt/data/tide-configurator/camera.conf` on the device.
+On the stereo board, camera settings are saved to `/mnt/data/tide-configurator/camera.conf`.
 For example, `exposure_max_us=1200` caps exposure for preview, recording, and VIO at 1200 µs.
 `left_inverted=1` and `right_inverted=1` independently rotate each OV9281 sensor image by 180°.
 Inversion defaults to off. Changes take effect the next time capture starts.

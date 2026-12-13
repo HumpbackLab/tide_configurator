@@ -100,7 +100,7 @@ type Snapshot = {
     kernel?: string;
     architecture?: string;
     model?: string;
-    free_bytes?: number;
+    free_bytes?: number | null;
     fingerprint?: string;
     camera_count?: number;
     nano?: { preview_service: boolean; sensor_bound: boolean; accelerometer: boolean; gyroscope: boolean };
@@ -189,6 +189,13 @@ const empty: Snapshot = {
   transfers: {},
 };
 const VIO_IMAGE_QUALITY = 49;
+const tabs = [
+  ["calibration", "相机标定", Target],
+  ["dataset", "数据录制", FolderOpen],
+  ["vio", "VIO 部署", Activity],
+  ["startup", "设置", Settings2],
+  ["results", "标定记录", FileText],
+] as const;
 const statusNames: Record<string, string> = {
   preparing: "准备录制",
   warming: "采集启动中",
@@ -446,8 +453,8 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
 }
 
 
-function CameraSettingsPanel({ connected, blocked, activeExposure }:
-  { connected: boolean; blocked: boolean; activeExposure?: number }) {
+function CameraSettingsPanel({ connected, blocked, activeExposure, singleCamera }:
+  { connected: boolean; blocked: boolean; activeExposure?: number; singleCamera: boolean }) {
   const [saved, setSaved] = useState<CameraSettings | null>(null);
   const [exposure, setExposure] = useState("");
   const [leftInverted, setLeftInverted] = useState(false);
@@ -456,10 +463,11 @@ function CameraSettingsPanel({ connected, blocked, activeExposure }:
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const exposureUs = Number(exposure);
-  const validExposure = Number.isInteger(exposureUs) && exposureUs >= 1 && exposureUs <= 50000;
+  const minimumExposure = singleCamera ? 10 : 1;
+  const validExposure = Number.isInteger(exposureUs) && exposureUs >= minimumExposure && exposureUs <= 50000;
   const disabled = !saved || pending || blocked;
   const changed = saved && (saved.exposure_max_us !== exposureUs ||
-    saved.left_inverted !== leftInverted || saved.right_inverted !== rightInverted);
+    saved.left_inverted !== leftInverted || (!singleCamera && saved.right_inverted !== rightInverted));
 
   useEffect(() => {
     if (!connected || blocked || saved) return;
@@ -470,12 +478,12 @@ function CameraSettingsPanel({ connected, blocked, activeExposure }:
         setSaved(data);
         setExposure(String(data.exposure_max_us));
         setLeftInverted(data.left_inverted);
-        setRightInverted(data.right_inverted);
+        setRightInverted(!singleCamera && data.right_inverted);
         setError("");
       })
       .catch((reason) => { if (active) setError(String(reason)); });
     return () => { active = false; };
-  }, [connected, blocked, saved]);
+  }, [connected, blocked, saved, singleCamera]);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -487,7 +495,7 @@ function CameraSettingsPanel({ connected, blocked, activeExposure }:
       const options: CameraOptions = {
         exposure_max_us: exposureUs,
         left_inverted: leftInverted,
-        right_inverted: rightInverted,
+        right_inverted: !singleCamera && rightInverted,
       };
       const data: CameraSettings = await api("/camera/settings", options);
       setSaved(data);
@@ -510,18 +518,19 @@ function CameraSettingsPanel({ connected, blocked, activeExposure }:
           {connected && saved && <>
             <label className="field">
               <span>最大曝光时间 <small>µs</small></span>
-              <input type="number" min="1" max="50000" step="1" required
+              <input type="number" min={minimumExposure} max="50000" step="1" required
                 value={exposure} disabled={disabled} onChange={(event) => setExposure(event.target.value)} />
               <small>{saved.source === "default" ? "设备默认" : "设备已保存"} {saved.exposure_max_us} µs
-                {activeExposure ? ` · 当前采集 ${activeExposure} µs` : ""}。适用于预览、录制、VIO 和 180/210 fps UVC。</small>
+                {activeExposure ? ` · 当前采集 ${activeExposure} µs` : ""}。
+                {singleCamera ? "适用于预览、录制和 VIO。" : "适用于预览、录制、VIO 和 180/210 fps UVC。"}</small>
             </label>
             <div className="camera-orientation">
               <label><input type="checkbox" checked={leftInverted} disabled={disabled}
-                onChange={(event) => setLeftInverted(event.target.checked)} /> 左目倒置</label>
-              <label><input type="checkbox" checked={rightInverted} disabled={disabled}
-                onChange={(event) => setRightInverted(event.target.checked)} /> 右目倒置</label>
+                onChange={(event) => setLeftInverted(event.target.checked)} /> {singleCamera ? "相机倒置" : "左目倒置"}</label>
+              {!singleCamera && <label><input type="checkbox" checked={rightInverted} disabled={disabled}
+                onChange={(event) => setRightInverted(event.target.checked)} /> 右目倒置</label>}
             </div>
-            <small className="field-hint">勾选后，对应相机在下次启动采集时将画面旋转 180°。</small>
+            <small className="field-hint">勾选后，对应相机在下次启动采集时将画面旋转 180°。请使用与画面方向匹配的 VIO 标定。</small>
           </>}
           {error && <p className="field-hint inline-error" role="alert">{error}</p>}
           {message && <p className="field-hint" role="status">{message}</p>}
@@ -541,9 +550,7 @@ function App() {
   const [online, setOnline] = useState(false);
   const connected = online && state.device.connected;
   const deviceReconnecting = online && state.device_reconnecting === true;
-  const [tab, setTab] = useState<"calibration" | "dataset" | "results" | "vio" | "startup">(
-    "calibration",
-  );
+  const [tab, setTab] = useState<(typeof tabs)[number][0]>("calibration");
   const [connectOpen, setConnectOpen] = useState(false);
   const [boards, setBoards] = useState<Board[]>([]);
   const [board, setBoard] = useState("tidesense");
@@ -551,6 +558,7 @@ function App() {
   const cameraCount = (state.device.connected ? state.device.camera_count : selectedBoard?.camera_count) ?? 2;
   const singleCamera = cameraCount === 1;
   const previewName = singleCamera ? "单目预览" : "双目预览";
+  const imu = singleCamera ? "LSM6DSO" : "SC7U22";
   const [host, setHost] = useState("192.168.123.99");
   const [username, setUsername] = useState("root");
   const [password, setPassword] = useState("");
@@ -646,6 +654,20 @@ function App() {
       .catch(() => {});
     return () => { alive = false; };
   }, [connected, state.device.host, state.device.board]);
+  useEffect(() => {
+    if (state.device.connected && state.device.board && state.device.host) {
+      setBoard(state.device.board);
+      setHost(state.device.host);
+    }
+  }, [state.device.connected, state.device.board, state.device.host]);
+  useEffect(() => {
+    // IMU parameters and VIO packages belong to one board type.
+    setNoise("");
+    setNoiseName("");
+    setVioPackage(null);
+    setCaptureId("");
+  }, [cameraCount]);
+  const imuRate = captureProfile ? `${captureProfile.imu_hz} Hz` : "设备设置";
   const previewResolution = state.frame ? `${state.frame.width}x${state.frame.height}` : "";
   useEffect(() => {
     if (!connected || deviceReconnecting || (tab !== "vio" && tab !== "results")) return;
@@ -654,9 +676,6 @@ function App() {
     const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
   }, [connected, deviceReconnecting, tab, singleCamera]);
-  useEffect(() => {
-    if (singleCamera && tab === "startup") setTab("calibration");
-  }, [singleCamera, tab]);
   const recorder = state.recorder;
   const recording = recorder?.state === "recording";
   const recordingBusy =
@@ -665,6 +684,7 @@ function App() {
   const preview = !!recorder;
   const partialPreview = !singleCamera && preview && !!state.frame && (state.frame.camera_mask ?? 3) !== 3;
   const capturesForBoard = state.captures.filter((c) => (c.camera_count ?? c.report?.camera_count ?? 2) === cameraCount);
+  const jobsForBoard = state.jobs.filter((job) => (job.camera_count ?? 2) === cameraCount);
   const candidates = capturesForBoard.filter((c) => c.status === "complete");
   const selected = candidates.find((c) => c.id === captureId) || candidates[0];
   const jobRunning = state.jobs.some((j) => j.status === "running");
@@ -755,6 +775,14 @@ function App() {
     if (document.fullscreenElement) await document.exitFullscreen();
     setTab("results");
   }
+  const nano = state.device.nano;
+  const noRecorder = connected && singleCamera && !nano?.preview_service;
+  const noStorage = connected && singleCamera && state.device.free_bytes === null;
+  const vioActive = ["running", "external"].includes(state.vio?.state || "");
+  const imuWarning = nano && [
+    !nano.accelerometer && "加速度计未识别",
+    !nano.gyroscope && "陀螺仪未识别",
+  ].filter(Boolean).join(" · ");
   const previewPanel = (
     <section className="panel preview-panel">
       <div className="panel-heading">
@@ -779,7 +807,7 @@ function App() {
         <span className={`live-indicator ${preview ? "active" : ""}`} />
         {partialPreview ? "单目预览 · 双目恢复后可录制" : preview ? "实时预览" : "预览未启动"}
         <span className="preview-divider" />
-        <span>原始图像方向</span>
+        <span>相机输出方向</span>
         <span className="push-right">
           {recording ? (
             <>
@@ -790,19 +818,6 @@ function App() {
           )}
         </span>
       </div>
-      {singleCamera && <div className="vio-panel-footer">
-        {preview && <button className="button secondary" disabled={!connected || !!busy || recordingBusy}
-          onClick={() => action("close-preview", () => api("/preview", undefined, "DELETE"))}>
-          <Square size={15} /> 停止预览
-        </button>}
-        <button className="button light" disabled={!connected || !!busy}
-          onClick={() => action("nano-status", () => api("/device/nano-status", undefined, "GET"))}>
-          刷新设备状态
-        </button>
-        {connected && !state.device.nano?.preview_service && <p className="field-hint" role="status">
-          设备未安装单目预览服务
-        </p>}
-      </div>}
     </section>
   );
   return (
@@ -823,10 +838,10 @@ function App() {
             <i />
             {online ? "本地服务就绪" : "连接本地服务…"}
           </span>
-          {!singleCamera && <button className="text-link" onClick={() => setTab("calibration")}>
+          <button className="text-link" onClick={() => setTab("calibration")}>
             <Grid2X2 size={15} />
             标定板
-          </button>}
+          </button>
         </div>
       </header>
       <section className="device-card">
@@ -849,23 +864,21 @@ function App() {
         </div>
         <div className="device-meta">
           <div>
-            <span>{singleCamera ? "OV9281" : "图像 / 同步"}</span>
+            <span>图像 / 同步</span>
             <strong>
-              {preview && state.frame
-                ? `${state.frame.width} × ${state.frame.height}`
-                : "—"}
-              <small>{singleCamera
-                ? (connected ? (state.device.nano?.sensor_bound ? "驱动已绑定" : "驱动未绑定") : "单目相机")
-                : (preview ? "硬件同步 · 约 20 Hz" : "等待设备采集")}</small>
+              {preview && state.frame ? `${state.frame.width} × ${state.frame.height}` : "—"}
+              <small title={nano ? `OV9281 · 内核驱动${nano.sensor_bound ? "已绑定" : "未绑定"}` : undefined}>
+                {preview ? "硬件同步 · 约 20 Hz" : "等待设备采集"}
+              </small>
             </strong>
           </div>
           <div>
-            <span>连接时可用空间</span>
+            <span>{singleCamera ? "SD 卡可用空间" : "连接时可用空间"}</span>
             <strong>
-              {connected ? size(state.device.free_bytes) : "—"}
-              <small>{singleCamera
-                ? (connected ? `LSM6DSO · 加速度计${state.device.nano?.accelerometer ? "已识别" : "未识别"} · 陀螺仪${state.device.nano?.gyroscope ? "已识别" : "未识别"}` : "LSM6DSO")
-                : (preview ? "SC7U22 · 200 Hz" : "图像与 IMU 同步采集")}</small>
+              {!connected ? "—" : noStorage ? "未挂载" : size(state.device.free_bytes ?? 0)}
+              <small title={nano ? `LSM6DSO · ${imuWarning || "加速度计和陀螺仪已识别"}` : undefined}>
+                {imuWarning || (preview ? `${imu} · ${imuRate}` : "图像与 IMU 同步采集")}
+              </small>
             </strong>
           </div>
         </div>
@@ -877,8 +890,7 @@ function App() {
           }
           disabled={
             !online || deviceReconnecting || !!busy ||
-            recordingBusy ||
-            Object.values(state.transfers).some((t) => t.status === "running")
+            recordingBusy || transferRunning
           }
           onClick={() =>
             connected
@@ -896,20 +908,7 @@ function App() {
         </button>
       </section>
       <nav className="tabs" aria-label="主要功能">
-        {(
-          singleCamera ? [
-            ["calibration", "相机标定", Target],
-            ["dataset", "数据录制", FolderOpen],
-            ["vio", "VIO 部署", Activity],
-            ["results", "标定记录", FileText],
-          ] as const : [
-            ["calibration", "相机标定", Target],
-            ["dataset", "数据录制", FolderOpen],
-            ["vio", "VIO 部署", Activity],
-            ["startup", "设置", Settings2],
-            ["results", "标定记录", FileText],
-          ] as const
-        ).map(([key, label, Icon]) => (
+        {tabs.map(([key, label, Icon]) => (
           <button
             key={key}
             className={tab === key ? "active" : ""}
@@ -918,8 +917,8 @@ function App() {
           >
             <Icon size={17} />
             {label}
-            {key === "results" && state.jobs.length > 0 && (
-              <span className="tab-count">{state.jobs.length}</span>
+            {key === "results" && jobsForBoard.length > 0 && (
+              <span className="tab-count">{jobsForBoard.length}</span>
             )}
           </button>
         ))}
@@ -1101,7 +1100,7 @@ function App() {
                   </div>
                   <div>
                     <span>IMU 采样</span>
-                    <strong>{captureProfile ? `${captureProfile.imu_hz} Hz` : "设备设置"}</strong>
+                    <strong>{imuRate}</strong>
                   </div>
                 </div>
                 <label className="field">
@@ -1140,7 +1139,7 @@ function App() {
                   {!preview ? (
                     <button
                       className="button secondary full"
-                      disabled={!online || !connected || !!busy}
+                      disabled={!connected || !!busy || noRecorder || vioActive || transferRunning}
                       onClick={() =>
                         action("preview", () => {
                           const [width, height] = resolution.split("x").map(Number);
@@ -1177,17 +1176,15 @@ function App() {
                     <button
                       className="button primary full"
                       disabled={
-                        !connected || !!busy || partialPreview ||
+                        !connected || !!busy || partialPreview || noStorage ||
                         (tab === "calibration" && (!measured || !targetSpec)) ||
-                        Object.values(state.transfers).some(
-                          (t) => t.status === "running",
-                        )
+                        transferRunning
                       }
                       onClick={() =>
                         action("record", () =>
                           api("/recordings", {
                             kind: tab,
-                            output,
+                            output: singleCamera ? "" : output,
                             seconds,
                             ...(tab === "calibration"
                               ? { board_width_mm: Number(boardWidth) }
@@ -1205,8 +1202,12 @@ function App() {
                     </button>
                   )}
                   <p className="field-hint">
-                    {recordingBusy
+                    {noRecorder ? "设备未安装单目预览服务。"
+                      : noStorage ? "SD 卡未挂载，请挂载后重新连接设备。"
+                      : !preview && vioActive ? "请先停止 VIO 再启动预览。"
+                      : recordingBusy
                       ? `${recorder.pairs} ${singleCamera ? "帧" : "对"}图像已提交 · 停止后等待写盘完成`
+                      : singleCamera ? "录制时预览约 2 帧/秒，图像和 IMU 保存到 Nano 的 SD 卡。"
                       : tab === "calibration"
                         ? "每次标定录制都会保存到独立目录。"
                         : "保存原始图像和 IMU，无损压缩，不运行 VIO。"}
@@ -1264,6 +1265,7 @@ function App() {
                   </label>
                   <label className="file-upload">
                     <input
+                      key={cameraCount}
                       type="file"
                       accept=".yaml,.yml"
                       onChange={async (e) => {
@@ -1353,6 +1355,7 @@ function App() {
                   {selected?.prepared && !transfer && <p className="field-hint">已准备好校验、哈希与 bag，标定时直接复用。</p>}
                   <p className="field-hint">
                     同一份录制依次求解相机与相机–IMU 参数。
+                    {singleCamera && "请将模板中的 update_rate 改为 LSM6DSO 的采样率（标称 208 Hz）。"}
                     <a
                       className="inline-link"
                       href="/api/noise-template.yaml"
@@ -1413,6 +1416,7 @@ function App() {
                           });
                         }}>删除</button>
                     </div>
+                    {!!c.report?.dropped_camera_frames && <p className="field-hint">录制跳过 {c.report.dropped_camera_frames} 帧，保留实际图像时间戳。</p>}
                     {!!c.report?.dropped_camera_pairs && <p className="field-hint">已剔除 {c.report.dropped_camera_pairs} 对坏帧，保留原时间戳和完整 IMU。</p>}
                   </div>
                 ))
@@ -1428,14 +1432,16 @@ function App() {
         </>
       ) : tab === "startup" ? (
         <div className="startup-panels" key={connected ? `${state.device.board}/${state.device.host}` : "disconnected"}>
-          <StartupPanel connected={connected}
-            blocked={deviceReconnecting || busy === "reboot" || state.light_meter?.state === "running"} onBusy={setStartupBusy}>
-            <LightMeter connected={connected} host={state.device.host}
-            disabled={startupBusy || Boolean(state.recorder) || Boolean(busy) ||
-              Boolean(state.vio && !["stopped", "disconnected"].includes(state.vio.state))} />
-          </StartupPanel>
+          {!singleCamera && (
+            <StartupPanel connected={connected}
+              blocked={deviceReconnecting || busy === "reboot" || state.light_meter?.state === "running"} onBusy={setStartupBusy}>
+              <LightMeter connected={connected} host={state.device.host}
+                disabled={startupBusy || Boolean(state.recorder) || Boolean(busy) ||
+                  Boolean(state.vio && !["stopped", "disconnected"].includes(state.vio.state))} />
+            </StartupPanel>
+          )}
           <CameraSettingsPanel connected={connected} blocked={deviceReconnecting || busy === "reboot" || startupBusy}
-            activeExposure={recorder?.exposure_max_us} />
+            activeExposure={recorder?.exposure_max_us} singleCamera={singleCamera} />
           <section className="panel startup-panel">
             <div className="panel-heading"><h2>设备</h2></div>
             <div className="vio-panel-footer">
@@ -1443,7 +1449,9 @@ function App() {
                 disabled={!connected || deviceReconnecting || !!busy || startupBusy || recordingBusy ||
                   transferRunning || state.light_meter?.state === "running" || state.vio_transfer?.status === "running"}
                 onClick={() => {
-                  if (!window.confirm("重启设备？当前预览、UVC 和 VIO 会中断。")) return;
+                  if (!window.confirm(singleCamera
+                    ? "重启设备？当前预览和 VIO 会中断。"
+                    : "重启设备？当前预览、UVC 和 VIO 会中断。")) return;
                   setRebootedHost("");
                   action("reboot", async () => {
                     await api("/device/reboot");
@@ -1483,12 +1491,13 @@ function App() {
               <div className="vio-panel-body">
                 <div className="vio-paths">
                   <div><span>启动程序</span><code>{state.vio?.path || "连接设备后显示"}</code></div>
-                  <div><span>标定配置</span><code>{state.vio?.config || "连接设备后显示"}</code></div>
-                  <div><span>设备配置 SHA-256</span><code className="hash-value">{state.vio?.config_sha256 || (connected ? "无法读取" : "连接设备后显示")}</code></div>
+                  <div><span>{singleCamera ? "估计器配置" : "标定配置"}</span><code>{state.vio?.config || "连接设备后显示"}</code></div>
+                  <div><span>{singleCamera ? "估计器配置 SHA-256" : "设备配置 SHA-256"}</span><code className="hash-value">{state.vio?.config_sha256 || (connected ? "无法读取" : "连接设备后显示")}</code></div>
                   <div><span>运行日志</span><code>{state.vio?.log || "连接设备后显示"}</code></div>
                 </div>
                 <p className="field-hint">启动前会关闭相机预览；录制和数据取回完成后才能启动 VIO。</p>
-                {!singleCamera && <p className="field-hint">“发送双目图像”开启时，同时发布左右目 JPEG 压缩图像，质量 {VIO_IMAGE_QUALITY}（编码器将 50 保留给自定义量化表）；关闭时只发布位姿和跟踪状态。</p>}
+                {singleCamera ? <p className="field-hint">OpenVINS 发布位姿和跟踪状态。上方校验值仅对应估计器配置，不含相机和 IMU 标定文件。</p>
+                  : <p className="field-hint">“发送双目图像”开启时，同时发布左右目 JPEG 压缩图像，质量 {VIO_IMAGE_QUALITY}（编码器将 50 保留给自定义量化表）；关闭时只发布位姿和跟踪状态。</p>}
                 {state.vio?.state === "stopped" && state.vio.last_error &&
                   <p className="field-hint inline-error">上次退出：{state.vio.last_error}</p>}
               </div>
@@ -1523,7 +1532,7 @@ function App() {
                   ? "选择包含 Nano 相机和 IMU 标定的 ARMv7 OpenVINS 发布包。安装会校验文件并备份旧版本。"
                   : "选择当前板型的 SchurVINS 发布包。安装前会校验文件，保留设备上的标定配置，并备份旧程序。"}</p>
                 <label className={`file-upload vio-file-upload ${!connected || !!busy ? "disabled" : ""}`}>
-                  <input ref={vioPackageInput} type="file" accept=".tar,.tar.gz,.tgz" disabled={!connected || !!busy}
+                  <input key={cameraCount} ref={vioPackageInput} type="file" accept=".tar,.tar.gz,.tgz" disabled={!connected || !!busy}
                     onChange={(event) => setVioPackage(event.target.files?.[0] || null)} />
                   <Upload size={19} />
                   <span>
@@ -1578,7 +1587,7 @@ function App() {
               新建标定
             </button>
           </div>
-          {!state.jobs.length ? (
+          {!jobsForBoard.length ? (
             <section className="panel empty-results">
               <div className="empty-result-icon">
                 <FileText size={32} strokeWidth={1.3} />
@@ -1594,7 +1603,7 @@ function App() {
               </button>
             </section>
           ) : (
-            state.jobs.map((job) => (
+            jobsForBoard.map((job) => (
               <section className="panel job-panel" key={job.id}>
                 <div className="panel-heading">
                   <div>
