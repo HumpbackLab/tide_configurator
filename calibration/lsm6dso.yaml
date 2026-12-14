@@ -1,0 +1,10 @@
+# TideSense Nano, 2026-12-13, 3900 s stationary, run 3e6b9e900ea44838ab6b67112cee2e22
+# Provisional LSM6DSO model. All six bias walks are effective estimates from
+# excess Allan variance at 32.5-95.2 s. Maximum per sensor.
+# All four noise coefficients already include the 10x VIO multiplier.
+rostopic: /imu0
+update_rate: 212.112
+gyroscope_noise_density: 0.000761544950497057
+gyroscope_random_walk: 5.765495995146984e-05
+accelerometer_noise_density: 0.010449544601640805
+accelerometer_random_walk: 0.0028378487479957934

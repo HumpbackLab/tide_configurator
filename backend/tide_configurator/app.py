@@ -24,6 +24,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from tide_calibration import recording, prepared as preparation, recovery
 
+from .allan import Allan
 from .device import Device, ROOT
 from .boards import list_boards
 from .vio import MAX_ARCHIVE_BYTES, validate_package
@@ -41,6 +42,10 @@ class Connect(BaseModel):
     port: int = Field(default=22, ge=1, le=65535)
     username: str = Field(default='root', min_length=1, max_length=64)
     password: SecretStr = SecretStr('')
+
+
+class AllanStart(BaseModel):
+    minutes: int = Field(ge=1, le=1440, strict=True)
 
 
 class Preview(BaseModel):
@@ -108,6 +113,7 @@ class State:
         self.pose_revision = 0
         self.ros = RosTelemetry(workspace, self.on_pose, self.on_tracking)
         self.jobs = Jobs(workspace)
+        self.allan = Allan(workspace)
         self.recorder = None
         self.frame = None
         self.poller = None
@@ -190,7 +196,7 @@ class State:
                     trajectory=dict(points=self.pose_seq, session=self.pose_session,
                                     available=self.trajectory_path.is_file()),
                     ros=dict(connected=self.ros.running, error=self.ros.error or self.ros_error),
-                    light_meter=dict(self.light_meter),
+                    light_meter=dict(self.light_meter), allan=dict(self.allan.state),
                     error=self.capture_error or self.error or (self.recorder or {}).get('preview_error', ''),
                     captures=list(reversed(self.captures)), jobs=self.jobs.all(), transfers=self.transfers)
 
@@ -360,6 +366,17 @@ class State:
                 self.active = None
                 self.save()
 
+    async def close_preview(self):
+        await self.stop_poller()
+        try:
+            await asyncio.to_thread(self.device.close_session)
+        except (OSError, RuntimeError):
+            if self.device.preview_url:
+                self.poller = asyncio.create_task(self.poll())
+            raise
+        self.recorder = self.frame = None
+        self.error = ''
+
     async def stop_poller(self):
         if self.poller:
             if self.poller is asyncio.current_task():
@@ -469,6 +486,7 @@ class State:
         self.save()
 
     async def shutdown(self):
+        await self.allan.shutdown()
         if self.light_meter_task and not self.light_meter_task.done():
             await self.light_meter_task
         await self.stop_cpu_poller()
@@ -557,6 +575,7 @@ def create_app(workspace=None):
     async def disconnect(request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.allan.require_idle()
             if service.active or service.transfer_tasks:
                 raise ValueError('请等待录制保存和数据取回完成')
             await service.stop_poller()
@@ -574,6 +593,7 @@ def create_app(workspace=None):
         if service.operation.locked() or service.reconnecting_device is not None:
             raise HTTPException(409, '设备正在执行其他操作，请稍候')
         async with service.operation:
+            service.allan.require_idle()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
             if service.active or service.transfer_tasks or service.vio_transfer['status'] == 'running':
@@ -773,6 +793,7 @@ def create_app(workspace=None):
         service = request.app.state.console
         jpeg_quality = body.jpeg_quality if body is not None and body.images else 0
         async with service.operation:
+            service.allan.require_idle()
             service.device.require_vio()
             if jpeg_quality and service.device.board.camera_count == 1:
                 raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
@@ -807,6 +828,7 @@ def create_app(workspace=None):
     async def vio_deploy(request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.allan.require_idle()
             service.device.require_vio()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
@@ -861,6 +883,7 @@ def create_app(workspace=None):
     async def preview(body: Preview, request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.allan.require_idle()
             if (body.width is None) != (body.height is None):
                 raise ValueError('请同时提供采集宽度和高度')
             if body.width is not None and [body.width, body.height] not in (
@@ -907,21 +930,14 @@ def create_app(workspace=None):
         async with service.operation:
             if service.active or service.transfer_tasks:
                 raise ValueError('请等待录制保存和数据取回完成')
-            await service.stop_poller()
-            try:
-                await asyncio.to_thread(service.device.close_session)
-            except (OSError, RuntimeError):
-                if service.device.preview_url:
-                    service.poller = asyncio.create_task(service.poll())
-                raise
-            service.recorder = service.frame = None
-            service.error = ''
+            await service.close_preview()
             return {'ok': True}
 
     @app.post('/api/recordings')
     async def start(body: Start, request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.allan.require_idle()
             if body.kind == 'calibration':
                 target.configuration(body.board_width_mm)
             if service.active or service.transfer_tasks:
@@ -1014,6 +1030,7 @@ def create_app(workspace=None):
     async def apply_calibration(identifier: str, request: Request):
         service = request.app.state.console
         async with service.operation:
+            service.allan.require_idle()
             service.device.require_vio()
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备再应用标定配置')
@@ -1070,6 +1087,41 @@ def create_app(workspace=None):
         if not path.is_file():
             raise HTTPException(404)
         return FileResponse(path, filename=name, content_disposition_type='inline' if name.endswith('.pdf') else 'attachment')
+
+    @app.post('/api/allan/start')
+    async def allan_start(body: AllanStart, request: Request):
+        service = request.app.state.console
+        async with service.operation:
+            device = service.device
+            if not device.info.get('connected') or device.board.id != 'tidesense_nano':
+                raise ValueError('请先连接 TideSense Nano')
+            if service.active or service.transfer_tasks or service.vio_transfer['status'] == 'running':
+                raise ValueError('请等待录制和数据传输完成')
+            service.allan.check_start(body.minutes * 60)
+            service.vio = await asyncio.to_thread(device.vio_status)
+            if service.vio['state'] != 'stopped':
+                raise ValueError('请先停止 VIO 再进行 IMU 标定')
+            if service.recorder or device.preview_url:
+                await service.close_preview()
+            service.allan.start(device, body.minutes * 60)
+            return dict(service.allan.state)
+
+    @app.post('/api/allan/stop')
+    async def allan_stop(request: Request):
+        service = request.app.state.console
+        service.allan.finish()
+        return dict(service.allan.state)
+
+    @app.get('/api/allan')
+    async def allan_history(request: Request):
+        return await asyncio.to_thread(request.app.state.console.allan.history)
+
+    @app.get('/api/allan/{identifier}/{name}')
+    async def allan_file(identifier: str, name: str, request: Request):
+        path = request.app.state.console.allan.artifact(identifier, name)
+        if path is None:
+            raise HTTPException(404, 'IMU 标定文件不存在')
+        return FileResponse(path, filename=name, media_type='application/json' if name == 'report.json' else None)
 
     @app.get('/api/noise-template.yaml')
     async def noise_template():

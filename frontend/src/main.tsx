@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import "./style.css";
 import { TargetBoard, type TargetSpec } from "./TargetBoard";
+import { AllanPanel, type AllanState } from "./AllanPanel";
 import { LightMeter } from "./LightMeter";
 const VioTrajectory = React.lazy(async () => ({
   default: (await import("./VioTrajectory")).VioTrajectory,
@@ -92,6 +93,7 @@ function TransferStatus({ value }: { value: TransferProgress }) {
   </div>;
 }
 type Snapshot = {
+  allan?: AllanState;
   device_reconnecting?: boolean;
   device: {
     connected: boolean;
@@ -191,6 +193,7 @@ const empty: Snapshot = {
 const VIO_IMAGE_QUALITY = 49;
 const tabs = [
   ["calibration", "相机标定", Target],
+  ["allan", "IMU 标定", Waves],
   ["dataset", "数据录制", FolderOpen],
   ["vio", "VIO 部署", Activity],
   ["startup", "设置", Settings2],
@@ -549,6 +552,7 @@ function App() {
   const [state, setState] = useState<Snapshot>(empty);
   const [online, setOnline] = useState(false);
   const connected = online && state.device.connected;
+  const samplingImu = ["sampling", "stopping"].includes(state.allan?.status || "");
   const deviceReconnecting = online && state.device_reconnecting === true;
   const [tab, setTab] = useState<(typeof tabs)[number][0]>("calibration");
   const [connectOpen, setConnectOpen] = useState(false);
@@ -670,12 +674,15 @@ function App() {
   const imuRate = captureProfile ? `${captureProfile.imu_hz} Hz` : "设备设置";
   const previewResolution = state.frame ? `${state.frame.width}x${state.frame.height}` : "";
   useEffect(() => {
-    if (!connected || deviceReconnecting || (tab !== "vio" && tab !== "results")) return;
+    if (!connected || deviceReconnecting || samplingImu || (tab !== "vio" && tab !== "results" && tab !== "allan")) return;
     const refresh = () => fetch("/api/vio/status").catch(() => {});
     refresh();
     const timer = setInterval(refresh, 3000);
     return () => clearInterval(timer);
-  }, [connected, deviceReconnecting, tab, singleCamera]);
+  }, [connected, deviceReconnecting, tab, singleCamera, samplingImu]);
+  useEffect(() => {
+    if (!singleCamera && tab === "allan") setTab("calibration");
+  }, [singleCamera, tab]);
   const recorder = state.recorder;
   const recording = recorder?.state === "recording";
   const recordingBusy =
@@ -783,6 +790,10 @@ function App() {
     !nano.accelerometer && "加速度计未识别",
     !nano.gyroscope && "陀螺仪未识别",
   ].filter(Boolean).join(" · ");
+  const allanBlocked = !connected ? "请先连接 TideSense Nano。"
+    : recordingBusy || transferRunning || state.vio_transfer?.status === "running" ? "请等待录制和数据传输完成。"
+    : vioActive ? "请先停止 VIO 再进行 IMU 标定。"
+    : imuWarning || "";
   const previewPanel = (
     <section className="panel preview-panel">
       <div className="panel-heading">
@@ -868,7 +879,7 @@ function App() {
             <strong>
               {preview && state.frame ? `${state.frame.width} × ${state.frame.height}` : "—"}
               <small title={nano ? `OV9281 · 内核驱动${nano.sensor_bound ? "已绑定" : "未绑定"}` : undefined}>
-                {preview ? "硬件同步 · 约 20 Hz" : "等待设备采集"}
+                {samplingImu ? "IMU 静置采样中" : preview ? "硬件同步 · 约 20 Hz" : "等待设备采集"}
               </small>
             </strong>
           </div>
@@ -877,7 +888,7 @@ function App() {
             <strong>
               {!connected ? "—" : noStorage ? "未挂载" : size(state.device.free_bytes ?? 0)}
               <small title={nano ? `LSM6DSO · ${imuWarning || "加速度计和陀螺仪已识别"}` : undefined}>
-                {imuWarning || (preview ? `${imu} · ${imuRate}` : "图像与 IMU 同步采集")}
+                {imuWarning || (samplingImu || preview ? `${imu} · ${imuRate}` : "图像与 IMU 同步采集")}
               </small>
             </strong>
           </div>
@@ -890,7 +901,7 @@ function App() {
           }
           disabled={
             !online || deviceReconnecting || !!busy ||
-            recordingBusy || transferRunning
+            recordingBusy || transferRunning || samplingImu
           }
           onClick={() =>
             connected
@@ -907,8 +918,8 @@ function App() {
             deviceReconnecting ? "设备切换中…" : connected ? "断开连接" : "连接设备"}
         </button>
       </section>
-      <nav className="tabs" aria-label="主要功能">
-        {tabs.map(([key, label, Icon]) => (
+      <nav className={singleCamera ? "tabs nano-tabs" : "tabs"} aria-label="主要功能">
+        {tabs.filter(([key]) => key !== "allan" || singleCamera).map(([key, label, Icon]) => (
           <button
             key={key}
             className={tab === key ? "active" : ""}
@@ -917,6 +928,7 @@ function App() {
           >
             <Icon size={17} />
             {label}
+            {key === "allan" && samplingImu && <span className="live-indicator active" aria-label="采样中" />}
             {key === "results" && jobsForBoard.length > 0 && (
               <span className="tab-count">{jobsForBoard.length}</span>
             )}
@@ -936,7 +948,17 @@ function App() {
           </button>
         </div>
       )}
-      {tab === "calibration" || tab === "dataset" ? (
+      {tab === "allan" && singleCamera ? (
+        <AllanPanel state={state.allan} blocked={allanBlocked} pending={!!busy || deviceReconnecting}
+          preview={preview} onStart={minutes => action("allan-start", () => api("/allan/start", { minutes }))}
+          onStop={() => action("allan-stop", () => api("/allan/stop"))}
+          onUse={(yaml, name) => {
+            setNoise(yaml);
+            setNoiseName(name);
+            setTab("calibration");
+            requestAnimationFrame(() => document.querySelector(".solve-panel")?.scrollIntoView({ block: "center" }));
+          }} />
+      ) : tab === "calibration" || tab === "dataset" ? (
         <>
           <div className="page-heading">
             <div>
@@ -1139,7 +1161,7 @@ function App() {
                   {!preview ? (
                     <button
                       className="button secondary full"
-                      disabled={!connected || !!busy || noRecorder || vioActive || transferRunning}
+                      disabled={!connected || !!busy || noRecorder || vioActive || transferRunning || samplingImu}
                       onClick={() =>
                         action("preview", () => {
                           const [width, height] = resolution.split("x").map(Number);
@@ -1202,7 +1224,8 @@ function App() {
                     </button>
                   )}
                   <p className="field-hint">
-                    {noRecorder ? "设备未安装单目预览服务。"
+                    {samplingImu ? "正在静置采样，请在「IMU 标定」中结束采样后再启动预览。"
+                      : noRecorder ? "设备未安装单目预览服务。"
                       : noStorage ? "SD 卡未挂载，请挂载后重新连接设备。"
                       : !preview && vioActive ? "请先停止 VIO 再启动预览。"
                       : recordingBusy
@@ -1355,7 +1378,8 @@ function App() {
                   {selected?.prepared && !transfer && <p className="field-hint">已准备好校验、哈希与 bag，标定时直接复用。</p>}
                   <p className="field-hint">
                     同一份录制依次求解相机与相机–IMU 参数。
-                    {singleCamera && "请将模板中的 update_rate 改为 LSM6DSO 的采样率（标称 208 Hz）。"}
+                    {singleCamera && <>可在<button className="text-link inline-link" type="button"
+                      onClick={() => setTab("allan")}>IMU 标定</button>中静置采样，或在模板中填写实测采样率和噪声参数。</>}
                     <a
                       className="inline-link"
                       href="/api/noise-template.yaml"
@@ -1446,7 +1470,7 @@ function App() {
             <div className="panel-heading"><h2>设备</h2></div>
             <div className="vio-panel-footer">
               <button type="button" className="button secondary"
-                disabled={!connected || deviceReconnecting || !!busy || startupBusy || recordingBusy ||
+                disabled={!connected || deviceReconnecting || !!busy || startupBusy || samplingImu || recordingBusy ||
                   transferRunning || state.light_meter?.state === "running" || state.vio_transfer?.status === "running"}
                 onClick={() => {
                   if (!window.confirm(singleCamera
@@ -1511,7 +1535,7 @@ function App() {
                     <small>JPEG 质量 {VIO_IMAGE_QUALITY}</small>
                   </span>
                 </label>}
-                <button className="button primary" disabled={!connected || !!busy || recordingBusy || transferRunning || state.vio?.state !== "stopped"}
+                <button className="button primary" disabled={!connected || !!busy || samplingImu || recordingBusy || transferRunning || state.vio?.state !== "stopped"}
                   onClick={() => action("vio-start", () => api("/vio/start", { images: sendVioImages, jpeg_quality: VIO_IMAGE_QUALITY }))}>
                   {busy === "vio-start" ? <LoaderCircle className="spin" size={16} /> : <Play size={16} />}
                   {sendVioImages ? "启动 VIO 并发送图像" : "启动 VIO"}
@@ -1556,7 +1580,7 @@ function App() {
                   <p className="field-hint inline-error">{state.vio_transfer.error}</p>}
               </div>
               <div className="vio-panel-footer">
-                <button className="button secondary" disabled={!connected || !vioPackage || !!busy || recordingBusy || transferRunning || state.vio?.state !== "stopped"}
+                <button className="button secondary" disabled={!connected || !vioPackage || !!busy || samplingImu || recordingBusy || transferRunning || state.vio?.state !== "stopped"}
                   onClick={() => action("vio-deploy", async () => {
                     if (!vioPackage) return;
                     setVioUploadPercent(0);
@@ -1755,7 +1779,7 @@ function App() {
                         </a>
                         <button
                           className="button secondary"
-                          disabled={!connected || !!busy || state.vio?.state !== "stopped" || (job.camera_count ?? 2) !== cameraCount}
+                          disabled={!connected || !!busy || samplingImu || state.vio?.state !== "stopped" || (job.camera_count ?? 2) !== cameraCount}
                           title={state.vio?.state !== "stopped" ? "请先停止 VIO" : undefined}
                           onClick={() => action(`apply-${job.id}`, async () => {
                             await api(`/calibrations/${job.id}/apply`);

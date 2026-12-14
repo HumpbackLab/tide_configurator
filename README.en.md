@@ -86,6 +86,18 @@ At boot, `S93sdcard` mounts the Nano's SD card at `/mnt/sdcard`. TideConfigurato
 
 Review the reports and download `openvins-calibration.zip`, or stop VIO and apply the result from the calibration history. The archive contains the OpenVINS camera and IMU chains along with any camera settings used to capture the session. Releases and VIO logs go under `openvins/` on the SD card. Load the host's ROS 2 environment to view the live trajectory.
 
+### Stationary IMU calibration (Allan deviation)
+
+1. Connect the Nano and stop VIO and recording. Let the board reach a stable temperature on a vibration-free surface. Start sampling on the IMU Calibration tab. This closes preview and reserves the LSM6DSO gyroscope and accelerometer. No camera or SD card is needed.
+2. A one-minute check can verify the curves. For calibration, [Kalibr recommends 15–24 hours of stationary data](https://github.com/ethz-asl/kalibr/wiki/IMU-Noise-Model). The default is 900 minutes. The first two seconds are discarded. Cancel before ten seconds of data or finish early for analysis afterwards. You can close the browser. Keep the computer awake, the service running and SSH connected.
+3. Review both log-log plots, measured rates and axis fits. Download CSV curves or a JSON report. When all four parameters are available and neither motion nor clipping is detected, download `imu.yaml` or use the result in the current camera calibration form. Check the device identity before using a result. This does not change board settings.
+
+Each stream uses its own IIO scale and median sample period. Overlapping Allan deviation windows never span gaps exceeding 20% of the median interval and each averaging time has at least ten disjoint pairs. Fits use `N/√τ` for white noise and `K√(τ/3)` for bias random walk. Kalibr receives the maximum estimate across XYZ for each coefficient. Short recordings may not resolve the random walk. This estimates noise only. Static offsets, scale factors and mounting orientation require separate calibration.
+
+After at least one stationary hour, a sensor with three valid white-noise fits and no motion or clipping can use an effective bias walk for unresolved axes. The estimator uses at least five points in the last half-decade with τ ≥ 1 s and requires positive `K² = median(3 × (ADEV² − N²/τ) / τ)`. Thermal drift and other slow changes can contribute. The report and YAML flag provisional models. The [LSM6DSO example](calibration/lsm6dso.yaml) uses a 65-minute recording from one Nano and includes a 10× multiplier on all four noise coefficients for VIO. The Allan page exports unscaled values.
+
+Raw data use about 24 MB/hour under `data/imu-allan/<run ID>/` on the computer. Each 16-byte scan in `gyro.bin` and `accel.bin` contains three little-endian signed 16-bit axes, two padding bytes and a little-endian signed 64-bit monotonic timestamp in nanoseconds. `scales.json` stores the multipliers for rad/s and m/s².
+
 ## Stereo usage
 
 1. Connect to the device and start preview. Record and download data on the data recording page, or start calibration from an existing recording.
