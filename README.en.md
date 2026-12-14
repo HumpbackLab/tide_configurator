@@ -16,6 +16,7 @@ and deploy and manage SchurVINS. It currently supports SG2002 stereo TideSense d
 - Upload a SchurVINS release package, start and stop VIO, and view the SHA-256 of the current configuration.
 - Optionally publish stereo JPEG images while VIO runs; quality defaults to 49 and the switch is next to the start button.
 - View the live ROS 2 3D trajectory, tracking status, and device CPU usage on the VIO page.
+- Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 fps, check light phase lock, or save the profile for startup.
 
 ## Requirements
 
@@ -72,13 +73,7 @@ No fixed IP or extra address entry is needed. The host defaults to Cyclone DDS a
 after reboot, the device uses its saved startup settings.
 
 Use Settings to select UVC, VIO, or None for the next boot. UVC defaults
-to 640×400 at 40 fps and uses the right sensor as the
-sync master. VIO can publish poses alone or poses with both JPEG camera images.
-On compatible firmware, select events50 for a simulated stereo event preview
-(640×400 per eye at 50 fps). Start now only switches the live stream. Saving
-the boot profile also requires events50 support in the device startup script.
-If light phase locking fails, event video can continue with automatic exposure.
-
+to 640×400 at 40 fps and uses the right sensor as the sync master. VIO can publish poses alone or poses with both JPEG camera images.
 The Settings page can reboot the connected device and automatically reconnect.
 To free the cameras for preview, recording, or manual VIO, stop the current UVC
 session from the same page and wait for the USB network to reconnect.
@@ -113,6 +108,20 @@ For example, `exposure_max_us=1200` caps exposure for preview, recording, and VI
 `left_inverted=1` and `right_inverted=1` independently rotate each OV9281 sensor image by 180°.
 Inversion defaults to off. Changes take effect the next time capture starts.
 VIO calibration must match the image orientation. The board configuration specifies the file path.
+
+### Simulated stereo event preview
+
+The new **Simulated stereo events** profile (`events50`) highlights changes in brightness.
+In Settings, choose **UVC** as the startup program and select the stereo event profile.
+
+- **Start now** switches the live stream without changing the startup profile. Once USB reconnects,
+  open the UVC stream in a camera app on your computer to see both views at 640×400 per eye and 50 fps.
+- **Save startup settings** selects this profile for the next boot. The device startup script must
+  also support `events50`.
+
+White marks areas that got brighter, black marks areas that got darker, and gray shows little or
+no change. The configurator shows whether capture is synchronized with the lighting. If the device
+cannot lock onto the flicker, the preview continues with automatic exposure.
 
 ## Board configuration
 
