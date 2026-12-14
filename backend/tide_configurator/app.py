@@ -55,7 +55,7 @@ class CameraSettings(BaseModel):
 
 class StartupSettings(BaseModel):
     program: Literal['uvc', 'vio', 'none']
-    uvc_profile: Literal['800p60', '400p40', '400p50-ae', '400p50-ae-lock', '400p50-lock', '480p180', '400p210']
+    uvc_profile: Literal['events50', '800p60', '400p40', '400p50-ae', '400p50-ae-lock', '400p50-lock', '480p180', '400p210']
     vio_output: Literal['pose', 'pose_images']
 
 
@@ -657,19 +657,29 @@ def create_app(workspace=None):
 
     @app.post('/api/startup/uvc/auto-exposure')
     async def uvc_auto_start(request: Request, phase_lock: bool = False):
+        async with uvc_start_session(request, '自动曝光') as device:
+            if phase_lock:
+                return await asyncio.to_thread(device.uvc_auto_start, True)
+            return await asyncio.to_thread(device.uvc_auto_start)
+
+    @app.post('/api/startup/uvc/apply/events50')
+    async def uvc_events_start(request: Request):
+        async with uvc_start_session(request, '双目模拟事件') as device:
+            return await asyncio.to_thread(device.uvc_events_start)
+
+    @asynccontextmanager
+    async def uvc_start_session(request, label):
         service = request.app.state.console
         async with service.operation:
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
             if service.recorder or service.active:
-                raise ValueError('请先关闭网页预览和录制，再启动 UVC 自动曝光')
+                raise ValueError(f'请先关闭网页预览和录制，再启动 UVC {label}')
             service.vio = await asyncio.to_thread(service.device.vio_status)
             if service.vio['state'] != 'stopped':
-                raise ValueError('请先停止 VIO 再启动 UVC 自动曝光')
+                raise ValueError(f'请先停止 VIO 再启动 UVC {label}')
             async with device_reconnect(service):
-                if phase_lock:
-                    return await asyncio.to_thread(service.device.uvc_auto_start, True)
-                return await asyncio.to_thread(service.device.uvc_auto_start)
+                yield service.device
 
     @app.post('/api/startup/uvc/stop')
     async def startup_uvc_stop(request: Request):
