@@ -173,6 +173,16 @@ class Device:
                                       lambda status: status['phase_status'] != 'measuring',
                                       timeout=85)
 
+    def uvc_events_start(self):
+        with self.lock:
+            self.execute([self._uvc_script, 'apply-profile', 'events50'])
+            status = self._wait_for_uvc(self.uvc_phase_status,
+                                        lambda item: item.get('phase_status') != 'measuring', timeout=150)
+            if (status.get('live_profile') != 'events50' or
+                    status.get('phase_status') not in ('locked', 'fallback', 'failed')):
+                raise RuntimeError('设备未确认双目模拟事件档，请检查固件版本和 UVC 日志')
+            return status
+
     def uvc_auto_start(self, phase_lock=False):
         with self.lock:
             self.execute([self._uvc_script, 'apply-phase-ae' if phase_lock else 'apply-auto'])

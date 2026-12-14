@@ -121,6 +121,47 @@ def test_uvc_phase_profile_can_be_saved_and_started_separately(tmp_path):
         device.uvc_phase_start.assert_called_once_with()
 
 
+def test_events50_save_and_start_are_independent(tmp_path):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        service = client.app.state.console
+        device = service.device
+        path = '/api/startup/uvc/apply/events50'
+        assert client.post(path).status_code == 400
+        device.info = {'connected': True}
+        settings = dict(program='uvc', uvc_profile='events50', vio_output='pose')
+        device.startup_settings_save = MagicMock(return_value=settings)
+        device.vio_status = MagicMock(return_value={'state': 'running'})
+        device.execute = MagicMock()
+        assert client.post('/api/startup/settings', json=settings).json() == settings
+        assert client.post(path).status_code == 400
+        device.vio_status.return_value = {'state': 'stopped'}
+        service.recorder = {'state': 'preview'}
+        assert client.post(path).status_code == 400
+        service.recorder = None
+        device.execute.assert_not_called()
+        status = dict(live_profile='events50', phase_status='locked')
+        device._wait_for_uvc = MagicMock(return_value=status)
+        assert client.post(path).json() == status
+        device.execute.assert_called_once_with([device._uvc_script, 'apply-profile', 'events50'])
+        device.startup_settings_save.assert_called_once_with('uvc', 'events50', 'pose')
+        assert client.post('/api/startup/uvc/apply/400p40').status_code in (404, 405)
+
+
+@pytest.mark.parametrize('phase', ['fallback', 'failed'])
+def test_events50_distinguishes_live_video_from_wrong_profile(tmp_path, phase):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        device = client.app.state.console.device
+        device.info = {'connected': True}
+        device.vio_status = MagicMock(return_value={'state': 'stopped'})
+        device.execute = MagicMock()
+        status = dict(live_profile='events50', phase_status=phase)
+        device._wait_for_uvc = MagicMock(return_value=status)
+        path = '/api/startup/uvc/apply/events50'
+        assert client.post(path).json() == status
+        device._wait_for_uvc.return_value = dict(live_profile='400p50-ae', phase_status=phase)
+        assert client.post(path).status_code == 400
+
+
 def test_auto_exposure_profile_save_start_and_busy_guards(tmp_path):
     with TestClient(create_app(tmp_path / 'workspace')) as client:
         device = client.app.state.console.device

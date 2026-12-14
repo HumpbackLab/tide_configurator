@@ -72,8 +72,13 @@ No fixed IP or extra address entry is needed. The host defaults to Cyclone DDS a
 after reboot, the device uses its saved startup settings.
 
 Use Settings to select UVC, VIO, or None for the next boot. UVC defaults
-to 640×400 at 40 fps and offers four profiles, all with the right sensor as the
+to 640×400 at 40 fps and uses the right sensor as the
 sync master. VIO can publish poses alone or poses with both JPEG camera images.
+On compatible firmware, select events50 for a simulated stereo event preview
+(640×400 per eye at 50 fps). Start now only switches the live stream. Saving
+the boot profile also requires events50 support in the device startup script.
+If light phase locking fails, event video can continue with automatic exposure.
+
 The Settings page can reboot the connected device and automatically reconnect.
 To free the cameras for preview, recording, or manual VIO, stop the current UVC
 session from the same page and wait for the USB network to reconnect.
