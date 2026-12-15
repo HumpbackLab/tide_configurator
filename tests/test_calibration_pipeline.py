@@ -140,6 +140,7 @@ class PipelineTest(unittest.TestCase):
                 self.assertFalse((self.output / 'export/mav0').exists())
                 self.assertIn('标定质量待复核', (self.output / 'report.md').read_text())
                 config = yaml.safe_load((self.output / 'schurvins.yaml').read_text())
+                self.assertEqual(config['imu_params']['imu_rate'], 200)
                 self.assertTrue(all(cam['camera']['distortion']['type'] == distortion for cam in config['cameras']))
                 self.assertEqual(list(self.output.rglob('*.bag')), [self.output / 'dataset.bag'])
                 for stage in ('cameras', 'imucam'):
@@ -166,6 +167,25 @@ class PipelineTest(unittest.TestCase):
                                 first_image = False
                     self.assertEqual(counts, {'/cam0/image_raw': 21, '/cam1/image_raw': 21, '/imu0': 231})
                 self.assertEqual(original, {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in self.source.iterdir()})
+
+    def test_stereo_lsm6dso_accepts_measured_noise_and_exports_nominal_rate(self):
+        metadata = self.source / 'metadata.yaml'
+        meta = yaml.safe_load(metadata.read_text())
+        meta.update(schema='tidesense-dataset-v3', camera_count=2, imu_hz_nominal=208,
+                    camera_gap_limit_ns=75000000, dropped_capture_frames=0,
+                    dropped_queue_frames=0, dropped_frames=0)
+        metadata.write_text(yaml.safe_dump(meta))
+        (self.source / 'imu.csv').write_text(''.join(
+            f'{950000000+i*4780000},0.1,0.2,0.3,1,2,9.8\n' for i in range(231)))
+        noise = yaml.safe_load(self.imu.read_text())
+        noise['update_rate'] = 212.112
+        self.imu.write_text(yaml.safe_dump(noise))
+
+        process = self.run_pipeline()
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        config = yaml.safe_load((self.output / 'schurvins.yaml').read_text())
+        self.assertEqual(config['imu_params']['imu_rate'], 208)
+        self.assertEqual(yaml.safe_load((self.output / 'imu.yaml').read_text())['update_rate'], 212.112)
 
     def test_solver_failures_do_not_continue_or_report_success(self):
         for stage in ('cameras', 'imucam'):

@@ -34,7 +34,7 @@ def matrix(value):
     return {'rows': value.shape[0], 'cols': value.shape[1], 'data': value.ravel().tolist()}
 
 
-def convert(chain, imu_document):
+def convert(chain, imu_document, *, nominal_rate=200):
     if not isinstance(chain, dict) or set(chain) != {'cam0', 'cam1'}:
         raise ValueError('Expected exactly cam0 (left) and cam1 (right)')
     if not isinstance(imu_document, dict):
@@ -51,12 +51,12 @@ def convert(chain, imu_document):
         raise ValueError('IMU model must be scale-misalignment for raw SI input')
     if not np.allclose(transform(imu.get('T_i_b', np.eye(4)), 'T_i_b'),
                        np.eye(4), atol=1e-8, rtol=0):
-        raise ValueError('T_i_b must be identity: body axes must be SC7U22 chip axes')
+        raise ValueError('T_i_b must be identity: body axes must be IMU chip axes')
     if float(imu.get('time_offset', 0)) != 0:
         raise ValueError('Nonzero IMU time_offset is unsupported')
     rate = positive(imu['update_rate'], 'update_rate')
-    if abs(rate - 200) > 10:
-        raise ValueError('TideSense requires IMU sampling near 200 Hz')
+    if abs(rate - nominal_rate) > 10:
+        raise ValueError(f'TideSense requires IMU sampling near {nominal_rate} Hz')
 
     cameras, transforms, shifts = [], [], []
     for name in ('cam0', 'cam1'):
@@ -99,7 +99,7 @@ def convert(chain, imu_document):
         raise ValueError('Stereo baseline is zero')
     parameters = {'delay_imu_cam': 0.0, 'max_imu_delta_t': 0.01,
                   'acc_max': 16 * 9.80665, 'omega_max': float(np.deg2rad(2000)),
-                  'sigma_integration': 0.0, 'g': 9.80665, 'imu_rate': 200}
+                  'sigma_integration': 0.0, 'g': 9.80665, 'imu_rate': nominal_rate}
     ma = np.asarray(imu['accelerometers']['M'], dtype=float)
     mw = np.asarray(imu['gyroscopes']['M'], dtype=float)
     c = np.asarray(imu['gyroscopes']['C_gyro_i'], dtype=float)
@@ -134,8 +134,8 @@ def convert(chain, imu_document):
 
 
 
-def write_config(chain, imu, output):
-    result, shifts = convert(chain, imu)
+def write_config(chain, imu, output, *, nominal_rate=200):
+    result, shifts = convert(chain, imu, nominal_rate=nominal_rate)
     with output.open('x') as stream:
         stream.write(
             '# T_B_C = inverse(T_cam_imu); cam0=left, cam1=right.\n'

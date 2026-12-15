@@ -79,13 +79,18 @@ def test_job_uses_measured_target_and_does_not_reuse_previous_scale(tmp_path, mo
         commands.append(command)
         return SimpleNamespace(wait=finished)
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
-    noise = yaml.safe_dump(dict(update_rate=200, accelerometer_noise_density=.01,
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'COMPLETE').touch()
+    (source / 'metadata.yaml').write_text(yaml.safe_dump(dict(
+        schema='tidesense-dataset-v3', complete=True, camera_count=2, imu_hz_nominal=208)))
+    noise = yaml.safe_dump(dict(update_rate=212.112, accelerometer_noise_density=.01,
                                 accelerometer_random_walk=.001, gyroscope_noise_density=.001,
                                 gyroscope_random_walk=.0001))
     async def run():
         jobs = Jobs(tmp_path)
         for width in (259.2, 518.4):
-            job = await jobs.start(tmp_path / 'source', 'fisheye', noise, width)
+            job = await jobs.start(source, 'fisheye', noise, width)
             folder = jobs.folder(job['id'])
             command = commands[-1]
             path = command[command.index('--target') + 1]

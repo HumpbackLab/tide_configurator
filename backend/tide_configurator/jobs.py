@@ -13,6 +13,7 @@ import uuid
 
 import yaml
 
+from tide_calibration import recording
 from tide_calibration.pipeline import noise_config
 from .target import configuration
 
@@ -79,16 +80,18 @@ class Jobs:
             raise ValueError('标定任务状态不允许删除')
         shutil.rmtree(folder)
 
-    async def start(self, source, lens, noise, board_width_mm, prepared=None, camera_count=2):
+    async def start(self, source, lens, noise, board_width_mm, prepared=None):
         if self.processes:
             raise ValueError('已有标定任务运行中，请等待完成或取消')
         target = configuration(board_width_mm)
+        meta, _ = recording.metadata(source)
+        nominal_rate = recording.nominal_imu_rate(meta)
         identifier = uuid.uuid4().hex
         folder = self.directory / identifier
         folder.mkdir()
         (folder / 'imu.yaml').write_text(noise)
         try:
-            noise_config(folder / 'imu.yaml', camera_count)
+            noise_config(folder / 'imu.yaml', nominal_rate=nominal_rate)
         except Exception:
             (folder / 'imu.yaml').unlink()
             folder.rmdir()
@@ -96,7 +99,7 @@ class Jobs:
         (folder / 'target.yaml').write_text(yaml.safe_dump(target, sort_keys=False))
         job = dict(id=identifier, source=str(source), lens=lens, status='running', stage='preflight',
                    created=datetime.now(timezone.utc).isoformat(), error='',
-                   board_width_mm=board_width_mm, target=target, camera_count=camera_count)
+                   board_width_mm=board_width_mm, target=target, camera_count=recording.camera_count(meta))
         write_json(folder / 'job.json', job)
         command = [sys.executable, '-u', str(ROOT / 'calibration/calibrate.py'), str(source),
                    '--imu', str(folder / 'imu.yaml'), '--lens', lens,
