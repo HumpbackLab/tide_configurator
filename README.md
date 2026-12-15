@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-TideConfigurator 是运行在电脑上的 TideSense 配置工具。通过浏览器连接设备，完成相机与 IMU 数据录制、标定，以及 SchurVINS 的部署和运行管理。当前支持 SG2002 双目 TideSense。
+TideConfigurator 是运行在电脑上的 TideSense 配置工具。SG2002 双目版支持预览、录制、标定和 SchurVINS 管理。Hi3516CV610 Nano 支持单目预览、图像与 IMU 录制、标定和 OpenVINS 管理。
 
 ## 功能
 
@@ -22,8 +22,8 @@ TideConfigurator 是运行在电脑上的 TideSense 配置工具。通过浏览�
 ## 准备
 
 - 电脑：Linux、Python 3.10+、Node.js 22.12+；VIO 实时轨迹还需要 ROS 2 和 `rclpy`；运行标定还需要 Podman。
-- 设备：已安装新版 `tidesense_record`，可通过 SSH 连接。浏览器需要能访问设备，以查看预览和下载录制。
-- 部署 VIO 需要 SchurVINS 发布包；运行 VIO 需要设备上已安装 SchurVINS。
+- 设备：已启用 SSH。双目版的预览和录制需要新版 `tidesense_record`，浏览器需能直接访问设备的预览和下载服务。
+- 部署 VIO 使用对应板型的发布包。双目版使用 SchurVINS，Nano 使用 ARMv7 OpenVINS。
 
 TideConfigurator 自带标定代码，运行时不需要 SG2002 SDK。设备程序路径在 [`boards/tidesense/board.conf`](boards/tidesense/board.conf) 中配置。
 
@@ -48,7 +48,44 @@ SSH 主机密钥与运行配置器的用户共用 `~/.ssh/known_hosts`；首次�
 ./calibration/environment/build.sh
 ```
 
-## 使用
+## TideSense Nano
+
+在连接窗口选择 **TideSense Nano**，默认地址为 `192.168.123.98`。连接后可查看内核版本、SD 卡可用空间和 LSM6DSO 识别异常。将鼠标悬停在「图像 / 同步」下的状态文字上可查看 OV9281 内核驱动绑定状态。刷入支持 SSH 的 Nano 固件后即可使用这些检查。
+
+640×400 单目预览和录制共用 `scripts/dataset` 构建的 `/usr/bin/tidesense_record`。请安装支持 `start` 和 `stop` 命令的共享录制器。安装板端包后，在「相机标定」或「数据录制」的设置区点击「启动预览」。断开设备连接或启动 VIO 时会关闭预览。程序复用现有 SSH 会话和 MJPEG 协议。
+
+- `--session --socket PATH --http-token TOKEN --width 640 --height 400` 创建会话。
+- `--relay PATH` 转发换行分隔的 JSON 命令。`status` 返回 `ok`、`state: "preview"` 和 `preview_port`，收到帧后附上 `sequence`、`width`、`height` 和 `camera_mask: 1`。`close` 结束会话并释放相机。
+- 板端 `GET /<TOKEN>/stream.mjpg` 提供单目 MJPEG 流，TideConfigurator 将它同源转发给浏览器。
+
+「设置」可调整单目相机最大曝光时间（10–50000 µs，默认 500 µs）、倒置画面或重启设备。相机参数保存在 SD 卡的 `/mnt/sdcard/openvins/config/camera.conf`，其中 `left_inverted=1` 表示单目画面旋转 180°。新设置在下次启动采集时生效。如已开启预览，可断开并重新连接后再次启动预览。更改方向后请使用与新方向匹配的标定。
+
+Nano 的“VIO 部署”页可上传、启动和停止实时 OpenVINS，并订阅原生 ROS 2 位姿和跟踪状态。启动时会关闭单目预览以释放相机。Nano 内核需支持 LSM6DSO IIO 和 IMU 触发的 FSIN。
+
+先按 Nano SDK 的 OpenVINS README 构建实时 `bundle/` 和 `ros2/`。首次标定可用 `-` 生成仅含采集程序和默认估计器设置的发布包。已有标定时，传入解压后的 OpenVINS 标定目录，可附带 `estimator_config.yaml` 和 `camera.conf`。
+
+```sh
+bash boards/tidesense_nano/package-openvins.sh /path/to/bundle /path/to/ros2 \
+    - /path/to/nano-openvins.tar.gz
+```
+
+Nano 启动时由 `S93sdcard` 将 SD 卡挂载到 `/mnt/sdcard`。TideConfigurator 将 OpenVINS 部署到 `/mnt/sdcard/openvins`。预览和录制的可选分辨率由设备报告。用于实时 OpenVINS 的标定请选择 OV9281 原生 640×400 模式。上传更新后的发布包后，打开「相机标定」，实测屏幕 AprilGrid 的外缘跨度，录制带充分视角变化的单目图像和 IMU。与 TideSense 一样，先点击「启动预览」，确认画面后点击「开始录制」，完成后点击「停止录制」或等待计时结束。录制时预览约为 2 帧/秒，停止录制后恢复到约 5 帧/秒。配置器识别实际挂载的 SD 卡，将图像和 IMU 数据保存在卡内 `tide-configurator/` 下，每次标定录制使用独立目录。取回电脑后选择实测 LSM6DSO 噪声 YAML，再启动 Kalibr 单目和相机–IMU 求解。
+
+在「标定记录」检查残差和报告，下载 `openvins-calibration.zip`，或在停止 VIO 后应用到 Nano。包内含 `kalibr_imucam_chain.yaml` 和 `kalibr_imu_chain.yaml`；采集时使用的 `camera.conf` 会随标定一起保存。安装和运行日志位于 SD 卡 `openvins/` 下。查看实时轨迹需要在电脑端加载 ROS 2 环境。
+
+### IMU 静置标定（Allan 偏差）
+
+1. 连接 Nano，停止 VIO 和录制。将设备放到无振动的固定平面，等待温度稳定。在「IMU 标定」页点击「开始静置采样」。配置器会关闭预览，独占 LSM6DSO 的陀螺仪和加速度计。无需开启相机或插入 SD 卡。
+2. 可先测 1 分钟检查曲线。正式标定参考 [Kalibr 的 IMU 噪声模型](https://github.com/ethz-asl/kalibr/wiki/IMU-Noise-Model)，建议连续静置 15–24 小时，默认 900 分钟。前 2 秒用于稳定传感器。有效采样不足 10 秒时可取消，之后可提前结束并分析。网页可以关闭。电脑要保持唤醒，配置器服务和 SSH 连接必须保持运行。
+3. 在分析结果中查看双对数曲线、实测采样率和各轴拟合结果。可以下载 CSV 和 JSON。四项参数齐全且没有检测到明显运动或饱和时，可以下载 `imu.yaml` 或点击「用于相机标定」填入当前页面。请核对采样设备，标定不会自动覆盖板上的配置。
+
+配置器按驱动提供的比例将原始值转为 rad/s 和 m/s²，分别用两路 IIO 时间戳的中位间隔计算重叠 Allan 偏差。间隔偏差超过 20% 时分段。每个平均时间至少有 10 对不重叠样本组支持。对数域内按 −½ 和 +½ 斜率拟合白噪声及零偏随机游走，分别使用 `N/√τ` 和 `K√(τ/3)`。每项取三轴最大值。短测可能无法分辨随机游走。此步骤仅估计噪声，静态偏置、比例因子和安装方向需要单独标定。
+
+静置至少 1 小时后，若某个传感器三轴白噪声拟合均通过、未检测到运动或饱和，但个别轴的随机游走拟合未通过，配置器会尝试估算这些轴的等效值。在 τ ≥ 1 秒且位于曲线最后半个数量级的区间内，至少需要 5 个点。按 `K² = median(3 × (ADEV² − N²/τ) / τ)` 估算，结果必须为正。温漂和其他慢变化也会计入，报告和 YAML 会标明初步模型。示例 [LSM6DSO 初步模型](calibration/lsm6dso.yaml) 基于一块 Nano 的 65 分钟静置数据，四项噪声系数已为 VIO 放大 10 倍。Allan 页面导出的原始值不含这个倍率。
+
+默认保存在电脑端 `data/imu-allan/<任务 ID>/`，原始数据约 24 MB/小时。`gyro.bin` 和 `accel.bin` 每条记录为 16 字节，依次包含三个小端 int16、两个填充字节和一个小端 int64 单调时间戳（ns）。`scales.json` 保存两路比例系数。
+
+## 双目版使用
 
 1. 连接设备，启动预览。在“数据录制”页录制并取回数据，也可以从已有录制记录进入标定。
 2. 标定时，在屏幕上显示 AprilGrid，用尺测量左右最外侧黑色小方块的**外缘间距**并填入页面。录制期间保持标定板显示尺寸不变，移动设备获取不同距离和角度的图像。
@@ -70,7 +107,7 @@ VIO 页面启动按钮旁的“发送双目图像”开关默认开启。开启�
 使用 VIO 实时轨迹前，自行加载所需的 ROS 2 环境（例如 `source /opt/ros/<发行版>/setup.bash`），并确保当前 Python 可以导入 `rclpy`。`run.sh` 沿用当前 ROS domain、DDS 实现及其配置。电脑端 ROS 2 不可用时，仍可启动板端 VIO，网页会显示轨迹订阅错误。其他功能无需 ROS 2 环境。手动在设备上启动原生 DDS 版 SchurVINS 时默认发布 ROS 2 消息；`SCHUR_ROS=0` 可关闭。
 
 标定使用 `scale-misalignment` IMU 模型。录制和标定结果默认保存在项目的 `data/` 目录。
-「设置」中的相机设置保存到设备的 `/mnt/data/tide-configurator/camera.conf`。例如，`exposure_max_us=1200` 设定预览、录制和 VIO 的最大曝光时间为 1200 µs。`left_inverted=1` 和 `right_inverted=1` 分别让对应 OV9281 输出旋转 180° 的图像，省略时默认关闭。采集程序下次启动时读取文件，修改倒置后使用与当前图像方向匹配的 VIO 标定。文件路径由板型配置指定。
+双目版的相机设置保存到设备的 `/mnt/data/tide-configurator/camera.conf`。例如，`exposure_max_us=1200` 设定预览、录制和 VIO 的最大曝光时间为 1200 µs。`left_inverted=1` 和 `right_inverted=1` 分别让对应 OV9281 输出旋转 180° 的图像，省略时默认关闭。采集程序下次启动时读取文件，修改倒置后使用与当前图像方向匹配的 VIO 标定。文件路径由板型配置指定。
 
 ### 双目模拟事件预览
 
@@ -97,7 +134,7 @@ VIO 页面启动按钮旁的“发送双目图像”开关默认开启。开启�
 
 ## 板型配置
 
-`boards/<板型>/board.conf` 定义设备地址、录制器、VIO 程序和配置文件等路径；其中的程序和数据路径均指**设备上的路径**。当前仅提供 `boards/tidesense/`，其中也包含 VIO 的部署、启动和停止脚本。
+`boards/<板型>/board.conf` 定义设备地址、相机数量和设备端程序路径。`boards/tidesense/` 包含双目版的 VIO 脚本，`boards/tidesense_nano/` 包含 Nano 配置。
 
 可用环境变量：
 
