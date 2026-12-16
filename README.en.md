@@ -16,7 +16,7 @@ TideSense Nano (Hi3516CV610) supports monocular preview, camera and IMU recordin
 - Upload a SchurVINS release package, start and stop VIO, and view the SHA-256 of the current configuration.
 - Optionally publish stereo JPEG images while VIO runs; quality defaults to 49 and the switch is next to the start button.
 - View the live ROS 2 3D trajectory, tracking status, and device CPU usage on the VIO page.
-- Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 fps, check light phase lock, or save the profile for startup.
+- Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 or 210 fps, check light phase lock, or save the profile for startup.
 
 ## Requirements
 
@@ -155,17 +155,17 @@ VIO calibration must match the image orientation. The board configuration specif
 
 ### Simulated stereo event preview
 
-The new **Simulated stereo events** profile (`events50`) highlights changes in brightness.
-In Settings, choose **UVC** as the startup program and select the stereo event profile.
+In Settings, choose **UVC** and select a stereo event profile. White marks brighter areas, black marks darker areas, and gray indicates little or no change. Both profiles simulate events from successive frames and combine two 640×400 views into one 1280×400 stream.
 
-- **Start now** switches the live stream without changing the startup profile. Once USB reconnects,
-  open the UVC stream in a camera app on your computer to see both views at 640×400 per eye and 50 fps.
-- **Save startup settings** selects this profile for the next boot. The device startup script must
-  also support `events50`.
+| Profile | Nominal sampling interval | When to use it |
+| --- | --- | --- |
+| High-speed stereo events (`events210`) | About 4.76 ms at 210 fps | Fast motion in bright, stable light. Synchronized RAW8 capture uses fixed exposure without light phase locking. |
+| Stereo events (`events50`) | 20 ms at 50 fps | Indoor lighting. Automatic exposure remains active if the device cannot lock to the flicker. |
 
-White marks areas that got brighter, black marks areas that got darker, and gray shows little or
-no change. The configurator shows whether capture is synchronized with the lighting. If the device
-cannot lock onto the flicker, the preview continues with automatic exposure.
+- **Start now** switches the live stream and preserves the startup profile. After USB reconnects, open the UVC stream in a camera app. Select high-speed stereo events for the event view. The regular 210 fps profile outputs grayscale images.
+- **Save startup settings** selects the profile for the next boot. The device UVC application and startup script must support the selected profile.
+
+The configurator reports the active profile. Delivered frame rate depends on the device, USB connection, and host application. Update the configurator backend and frontend together.
 
 ## Board configuration
 

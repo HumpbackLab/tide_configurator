@@ -61,7 +61,7 @@ class CameraSettings(BaseModel):
 
 class StartupSettings(BaseModel):
     program: Literal['uvc', 'vio', 'none']
-    uvc_profile: Literal['events50', '800p60', '400p40', '400p50-ae', '400p50-ae-lock', '400p50-lock', '480p180', '400p210']
+    uvc_profile: Literal['events50', 'events210', '800p60', '400p40', '400p50-ae', '400p50-ae-lock', '400p50-lock', '480p180', '400p210']
     vio_output: Literal['pose', 'pose_images']
 
 
@@ -697,6 +697,11 @@ def create_app(workspace=None):
     async def uvc_events_start(request: Request):
         async with uvc_start_session(request, '双目模拟事件') as device:
             return await asyncio.to_thread(device.uvc_events_start)
+
+    @app.post('/api/startup/uvc/apply/events210')
+    async def uvc_events210_start(request: Request):
+        async with uvc_start_session(request, '210 fps 双目模拟事件') as device:
+            return await asyncio.to_thread(device.uvc_events_start, 'events210')
 
     @asynccontextmanager
     async def uvc_start_session(request, label):
