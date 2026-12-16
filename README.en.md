@@ -16,7 +16,7 @@ TideSense Nano (Hi3516CV610) supports monocular preview, camera and IMU recordin
 - Upload a SchurVINS release package, start and stop VIO, and view the SHA-256 of the current configuration.
 - Optionally publish stereo JPEG images while VIO runs; quality defaults to 49 and the switch is next to the start button.
 - View the live ROS 2 3D trajectory, tracking status, and device CPU usage on the VIO page.
-- Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 or 210 fps, check light phase lock, or save the profile for startup.
+- Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 or 210 fps or save the selected profile for startup.
 
 ## Requirements
 
@@ -155,17 +155,8 @@ VIO calibration must match the image orientation. The board configuration specif
 
 ### Simulated stereo event preview
 
-In Settings, choose **UVC** and select a stereo event profile. White marks brighter areas, black marks darker areas, and gray indicates little or no change. Both profiles simulate events from successive frames and combine two 640×400 views into one 1280×400 stream.
-
-| Profile | Nominal sampling interval | When to use it |
-| --- | --- | --- |
-| High-speed stereo events (`events210`) | About 4.76 ms at 210 fps | Fast motion in bright, stable light. Synchronized RAW8 capture uses fixed exposure without light phase locking. |
-| Stereo events (`events50`) | 20 ms at 50 fps | Indoor lighting. Automatic exposure remains active if the device cannot lock to the flicker. |
-
-- **Start now** switches the live stream and preserves the startup profile. After USB reconnects, open the UVC stream in a camera app. Select high-speed stereo events for the event view. The regular 210 fps profile outputs grayscale images.
-- **Save startup settings** selects the profile for the next boot. The device UVC application and startup script must support the selected profile.
-
-The configurator reports the active profile. Delivered frame rate depends on the device, USB connection, and host application. Update the configurator backend and frontend together.
+The new **210 fps stereo event preview** (`events210`) uses fixed exposure to capture fast motion.
+The **50 fps profile** (`events50`) supports auto exposure and light phase locking.
 
 ## Board configuration
 
