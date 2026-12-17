@@ -30,7 +30,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def noise_config(path, camera_count=2):
+def noise_config(path, camera_count=2, *, nominal_rate=None):
     document = yaml.safe_load(path.read_text())
     if not isinstance(document, dict):
         raise ValueError('IMU noise configuration must be a mapping')
@@ -41,9 +41,10 @@ def noise_config(path, camera_count=2):
                 or not math.isfinite(value) or value <= 0):
             raise ValueError(f'IMU {key} must be a measured positive finite number (not null)')
         result[key] = value
-    rate = 208 if camera_count == 1 else 200
-    if abs(result['update_rate'] - rate) > 10:
-        raise ValueError(f'Expected IMU sampling near {rate} Hz')
+    if nominal_rate is None:
+        nominal_rate = 208 if camera_count == 1 else 200
+    if abs(result['update_rate'] - nominal_rate) > 10:
+        raise ValueError(f'Expected IMU sampling near {nominal_rate} Hz')
     return result
 
 
@@ -70,8 +71,10 @@ def calibrate(source, output, imu, target, lens, prepared=None):
         raise ValueError('Output must be outside the input recording')
     if output.exists():
         raise ValueError(f'Output already exists; choose a new directory: {output}')
-    camera_count = recording.camera_count(recording.metadata(source)[0])
-    noise = noise_config(imu, camera_count)
+    meta, _ = recording.metadata(source)
+    camera_count = recording.camera_count(meta)
+    nominal_rate = recording.nominal_imu_rate(meta)
+    noise = noise_config(imu, nominal_rate=nominal_rate)
     check_target(target)
     runtime = Runtime()
     runtime.preflight()
@@ -131,7 +134,7 @@ def calibrate(source, output, imu, target, lens, prepared=None):
         if camera_count == 1:
             config, shifts = openvins.write_config(chain, imu_result, output)
         else:
-            config, shifts = write_config(chain, imu_result, output / 'schurvins.yaml')
+            config, shifts = write_config(chain, imu_result, output / 'schurvins.yaml', nominal_rate=nominal_rate)
         manifest.update(summarize(output, lens, capture, config, shifts))
         manifest.update(status='complete', stage='complete')
         save_json(output / 'calibration.json', manifest)

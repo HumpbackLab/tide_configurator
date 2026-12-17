@@ -1011,10 +1011,8 @@ def create_app(workspace=None):
             item = service.capture(body.capture_id)
             if item['status'] != 'complete' or not item.get('local'):
                 raise ValueError('请先停止录制、等待保存完成并将数据取回电脑')
-            arguments = (Path(item['local']), body.lens, body.noise, body.board_width_mm, item.get('prepared'))
-            if (item.get('report') or {}).get('camera_count') == 1:
-                return await service.jobs.start(*arguments, camera_count=1)
-            return await service.jobs.start(*arguments)
+            return await service.jobs.start(Path(item['local']), body.lens, body.noise,
+                                            body.board_width_mm, item.get('prepared'))
 
     @app.post('/api/calibrations/{identifier}/cancel')
     async def cancel(identifier: str, request: Request):

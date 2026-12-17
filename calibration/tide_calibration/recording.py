@@ -142,6 +142,13 @@ def camera_count(meta):
     return 1 if meta.get('schema') == 'tidesense-nano-dataset-v1' else 2
 
 
+def nominal_imu_rate(meta):
+    rate = meta.get('imu_hz_nominal', 208 if camera_count(meta) == 1 else 200)
+    if rate not in (200, 208):
+        raise ValueError('Recording must declare a nominal IMU rate of 200 or 208 Hz')
+    return int(rate)
+
+
 class Validator:
     def __init__(self, meta):
         self.meta = meta
