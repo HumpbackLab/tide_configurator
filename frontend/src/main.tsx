@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { eventMessage, eventProfile, type EventProfile, type UvcPhaseStatus } from "./eventProfile";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -132,6 +133,7 @@ type Snapshot = {
 };
 type Board = { id: string; model: string; default_host: string; camera_count: number };
 const startupProfiles = {
+  "events210": "高速双目模拟事件 · 640×400 @210 fps（RAW8 固定曝光）",
   "events50": "双目模拟事件 · 640×400 @50 fps（自动曝光＋灯光锁相）",
   "800p60": "1280×800 @60 fps",
   "400p40": "640×400 @40 fps",
@@ -151,21 +153,12 @@ type CameraOptions = {
   right_inverted: boolean;
 };
 type CameraSettings = CameraOptions & { source: "default" | "file" };
-type UvcPhaseStatus = {
-  live_profile: string;
-  phase_status: "idle" | "measuring" | "locked" | "fallback" | "failed";
-};
 const uvcStatusPath = "/startup/uvc/phase-lock";
 
-function uvcProfileMessage(status: UvcPhaseStatus | null, events: boolean) {
+function uvcProfileMessage(status: UvcPhaseStatus | null, events?: EventProfile) {
   if (!status) return "";
-  if (events && status.phase_status === "measuring") return "正在测光并启动双目模拟事件，USB 可能短暂重连。";
-  if (status.live_profile === "events50") {
-    if (status.phase_status === "locked") return "双目模拟事件已启动，灯光已锁相。白色表示变亮，黑色表示变暗，灰色表示无事件。";
-    if (status.phase_status === "fallback") return "双目模拟事件已启动，未锁相，自动曝光仍在运行。";
-    return "双目模拟事件正在运行，锁相状态未确认。";
-  }
-  if (events && status.phase_status === "failed") return "双目模拟事件启动失败，请查看设备 UVC 日志。";
+  const message = eventMessage(status, events);
+  if (message) return message;
   if (status.live_profile === "400p50-ae-lock" && status.phase_status === "locked") return "锁相＋自动曝光已运行。";
   if (status.live_profile === "400p50-ae" && status.phase_status === "fallback") return "锁相未启动，当前使用普通自动曝光。";
   if (status.live_profile === "400p50-ae" && status.phase_status !== "measuring")
@@ -294,10 +287,10 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
   const [readError, setReadError] = useState("");
   const [phase, setPhase] = useState<UvcPhaseStatus | null>(null);
   const wantsAuto = draft?.program === "uvc" && ["400p50-ae", "400p50-ae-lock"].includes(draft.uvc_profile);
-  const wantsEvents = draft?.program === "uvc" && draft.uvc_profile === "events50";
-  const canStart = wantsAuto || wantsEvents;
+  const selectedEvent = eventProfile(draft?.program, draft?.uvc_profile);
+  const canStart = wantsAuto || !!selectedEvent;
   const lockEnabled = draft?.uvc_profile === "400p50-ae-lock";
-  const savedTracked = saved?.program === "uvc" && ["events50", "400p50-ae", "400p50-ae-lock"].includes(saved.uvc_profile);
+  const savedTracked = saved?.program === "uvc" && ["events50", "events210", "400p50-ae", "400p50-ae-lock"].includes(saved.uvc_profile);
   const disabled = pending || blocked;
   useEffect(() => { onBusy(pending); return () => onBusy(false); }, [pending, onBusy]);
 
@@ -364,7 +357,7 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
     setError("");
     setPhase({ live_profile: "", phase_status: "measuring" });
     try {
-      const path = wantsEvents ? "/startup/uvc/apply/events50"
+      const path = selectedEvent ? "/startup/uvc/apply/" + selectedEvent
         : "/startup/uvc/auto-exposure" + (lockEnabled ? "?phase_lock=true" : "");
       setPhase(await api(path));
     } catch (error) {
@@ -416,6 +409,9 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
                   <option key={key} value={key}>{label}</option>)}
               </select>
             </label>}
+            {selectedEvent === "events210" && <p className="field-hint">
+              每帧约 4.76 ms，使用固定曝光，不进行灯光锁相。建议使用明亮、稳定的光源。
+            </p>}
             {wantsAuto && <label><input type="checkbox" checked={lockEnabled} disabled={disabled}
               onChange={(event) => setDraft({ ...draft, uvc_profile: event.target.checked ? "400p50-ae-lock" : "400p50-ae" })} /> 启用灯光锁相（减轻画面忽明忽暗的“呼吸”现象）</label>}
             {wantsAuto && <details className="meter-fold">
@@ -438,13 +434,15 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
           {(error || (connected && !blocked && readError)) &&
             <p className="field-hint inline-error" role="alert">{error || readError}</p>}
           {message && <p className="field-hint" role="status">{message}</p>}
-          {canStart && <p className="field-hint" role="status">{uvcProfileMessage(phase, wantsEvents)}</p>}
+          {canStart && <p className="field-hint" role="status">{uvcProfileMessage(phase, selectedEvent)}</p>}
         </div>
         {connected && draft && <div className="vio-panel-footer">
           <button type="submit" className="button primary" disabled={disabled}>保存开机设置</button>
           {canStart && <button type="button" className="button light"
             disabled={disabled || saved?.uvc_state === "switching"} onClick={startProfile}>
-            立即启动 {wantsEvents ? "双目模拟事件" : lockEnabled ? "50 fps 锁相＋自动曝光" : "50 fps 自动曝光"}
+            立即启动 {selectedEvent === "events210" ? "210 fps 双目模拟事件"
+              : selectedEvent === "events50" ? "50 fps 双目模拟事件"
+              : lockEnabled ? "50 fps 锁相＋自动曝光" : "50 fps 自动曝光"}
           </button>}
           {saved?.uvc_state === "active" && <button type="button" className="button light" disabled={disabled} onClick={stopUvc}>
             <Square size={15} />停止当前 UVC
