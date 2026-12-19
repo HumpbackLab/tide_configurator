@@ -6,9 +6,11 @@ from pathlib import Path
 import struct
 import subprocess
 import tarfile
+import time
 from unittest.mock import AsyncMock, MagicMock
 from types import SimpleNamespace
 
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 import pytest
 
@@ -183,6 +185,56 @@ def test_ros_trajectory_websocket_tracks_segments_and_resets(tmp_path):
                     break
             assert reset['reset'] and len(reset['points']) == 1
             assert len(first_file.read_text().splitlines()) == 3
+
+
+def test_vio_status_starts_ros_when_external_vio_appears(tmp_path):
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        state = client.app.state.console
+        state.device.info = {'connected': True}
+        state.vio = {'state': 'stopped'}
+        state.device.vio_status = MagicMock(return_value={'state': 'external', 'pid': 42})
+        state.ros.start = AsyncMock()
+        for _ in range(2):
+            assert client.get('/api/vio/status').json()['state'] == 'external'
+        state.ros.start.assert_awaited_once_with(state.device)
+
+
+@pytest.mark.parametrize('status', ['running', 'external'])
+def test_vio_images_streams_latest_jpeg_per_camera(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(RosTelemetry, 'running', True)
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        state = client.app.state.console
+        state.vio = {'state': status}
+        ros = state.ros
+        ros._on_image(0, SimpleNamespace(format='jpeg', data=b'old'))
+        ros._on_image(0, SimpleNamespace(format='jpeg', data=b'left'))
+        ros._on_image(1, SimpleNamespace(format='jpeg', data=b'right'))
+        ros._on_image(1, SimpleNamespace(format='png', data=b'ignored'))
+        with client.websocket_connect('/api/vio/images') as socket:
+            assert socket.receive_bytes() == b'\x00left'
+            assert socket.receive_bytes() == b'\x01right'
+            assert ros.image_viewers == 1
+            ros._on_image(1, SimpleNamespace(format='jpeg', data=b'next'))
+            assert socket.receive_bytes() == b'\x01next'
+            state.vio = {'state': 'stopped'}
+            with pytest.raises(WebSocketDisconnect):
+                socket.receive_bytes()
+        assert ros.image_viewers == 0
+
+
+def test_vio_images_skips_stale_frames_and_rejects_remote_origins(tmp_path, monkeypatch):
+    monkeypatch.setattr(RosTelemetry, 'running', True)
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        state = client.app.state.console
+        state.vio = {'state': 'running'}
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect('/api/vio/images', headers={'origin': 'https://example.com'}):
+                pytest.fail('remote origin accepted')
+        state.ros.images[0] = (time.monotonic() - 10, b'stale')
+        state.ros._on_image(1, SimpleNamespace(format='jpeg', data=b'right'))
+        with client.websocket_connect('/api/vio/images') as socket:
+            assert socket.receive_bytes() == b'\x01right'
+        assert state.ros.image_viewers == 0
 
 
 def test_trajectory_keeps_and_streams_more_than_3000_ros_poses(tmp_path):

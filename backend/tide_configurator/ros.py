@@ -2,6 +2,9 @@
 import asyncio
 import os
 import threading
+import time
+from copy import copy
+from functools import partial
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 
@@ -30,6 +33,9 @@ class RosTelemetry:
         self.stop_event = threading.Event()
         self.ready = threading.Event()
         self.error = ''
+        self.image_error = ''
+        self.image_viewers = 0
+        self.images = [None, None]
         self._automatic_dds_uri = None
 
     @property
@@ -61,6 +67,27 @@ class RosTelemetry:
             await self.stop()
             raise RuntimeError(reason)
 
+    def _on_image(self, camera, message):
+        if message.data and 'jpeg' in message.format.lower():
+            # Replace one immutable snapshot per eye, independent of browser speed.
+            self.images[camera] = (time.monotonic(), bytes(message.data))
+
+    def _subscribe_images(self, node, sensor_qos):
+        subscriptions = []
+        try:
+            from sensor_msgs.msg import CompressedImage
+
+            qos = copy(sensor_qos)
+            qos.depth = 1
+            for camera in range(2):
+                subscriptions.append(node.create_subscription(
+                    CompressedImage, f'/tidesense/cam{camera}/image_raw/compressed',
+                    partial(self._on_image, camera), qos))
+        except Exception as exc:
+            # Optional image support must not interrupt pose logging.
+            self.image_error = f'ROS 2 图像订阅失败：{exc}'
+        return subscriptions
+
     def _subscribe(self, loop):
         context = None
         node = None
@@ -85,13 +112,24 @@ class RosTelemetry:
                                      qos_profile_sensor_data)
             executor = SingleThreadedExecutor(context=context)
             executor.add_node(node)
+            image_subscriptions = None
             self.ready.set()
             while not self.stop_event.is_set() and context.ok():
+                if self.image_viewers and image_subscriptions is None:
+                    image_subscriptions = self._subscribe_images(node, qos_profile_sensor_data)
+                elif not self.image_viewers and image_subscriptions is not None:
+                    for subscription in image_subscriptions:
+                        node.destroy_subscription(subscription)
+                    image_subscriptions = None
+                    self.images = [None, None]
+                    self.image_error = ''
                 executor.spin_once(timeout_sec=.2)
         except Exception as exc:
             self.error = f'ROS 2 订阅失败：{exc}'
             self.ready.set()
         finally:
+            self.images = [None, None]
+            self.image_error = ''
             if executor is not None:
                 executor.shutdown()
             if node is not None:

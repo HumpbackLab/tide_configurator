@@ -195,7 +195,8 @@ class State:
                     cpu_percent=self.cpu_percent,
                     trajectory=dict(points=self.pose_seq, session=self.pose_session,
                                     available=self.trajectory_path.is_file()),
-                    ros=dict(connected=self.ros.running, error=self.ros.error or self.ros_error),
+                    ros=dict(connected=self.ros.running,
+                             error=self.ros.error or self.ros_error or self.ros.image_error),
                     light_meter=dict(self.light_meter), allan=dict(self.allan.state),
                     error=self.capture_error or self.error or (self.recorder or {}).get('preview_error', ''),
                     captures=list(reversed(self.captures)), jobs=self.jobs.all(), transfers=self.transfers)
@@ -546,16 +547,20 @@ def create_app(workspace=None):
     async def boards():
         return [board.public() for board in list_boards()]
 
+    async def start_ros(service):
+        service.ros_error = ''
+        try:
+            await service.ros.start(service.device)
+        except (OSError, RuntimeError) as exc:
+            service.ros_error = str(exc)
+
     async def refresh_device_vio(service):
         try:
             service.vio = await asyncio.to_thread(service.device.vio_status)
         except (OSError, RuntimeError) + paramiko_error_types():
             service.vio = {'state': 'unknown'}
         if service.vio['state'] in ('running', 'external'):
-            try:
-                await service.ros.start(service.device)
-            except (OSError, RuntimeError) as exc:
-                service.ros_error = str(exc)
+            await start_ros(service)
 
     @app.post('/api/device/connect')
     async def connect(body: Connect, request: Request):
@@ -785,7 +790,12 @@ def create_app(workspace=None):
             return {'state': 'disconnected'}
         if service.vio_transfer.get('status') == 'running':
             return service.vio
-        service.vio = await asyncio.to_thread(service.device.vio_status)
+        status = await asyncio.to_thread(service.device.vio_status)
+        # VIO may have been started outside the configurator after SSH connected.
+        was_active = service.vio['state'] in ('running', 'external')
+        service.vio = status
+        if not was_active and status['state'] in ('running', 'external') and not service.ros.running:
+            await start_ros(service)
         return service.vio
 
     @app.post('/api/vio/start')
@@ -799,11 +809,7 @@ def create_app(workspace=None):
                 raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
             if service.active or service.transfer_tasks:
                 raise ValueError('请先停止录制并等待数据取回完成')
-            service.ros_error = ''
-            try:
-                await service.ros.start(service.device)
-            except (OSError, RuntimeError) as exc:
-                service.ros_error = str(exc)
+            await start_ros(service)
             try:
                 await service.stop_poller()
                 await asyncio.to_thread(service.device.close_session)
@@ -1147,6 +1153,44 @@ def create_app(workspace=None):
                 await asyncio.sleep(.2)
         except (WebSocketDisconnect, OSError, TimeoutError, RuntimeError):
             pass
+
+    @app.websocket('/api/vio/images')
+    async def vio_images(websocket: WebSocket):
+        origin = websocket.headers.get('origin')
+        if origin and urlparse(origin).hostname not in ('127.0.0.1', 'localhost', '::1'):
+            await websocket.close(code=1008)
+            return
+        service = websocket.app.state.console
+        ros = service.ros
+        await websocket.accept()
+        if service.device.board.camera_count != 2 or not ros.running:
+            await websocket.close()
+            return
+        ros.image_viewers += 1
+        sent = [None, None]
+        last_sent = time.monotonic()
+        try:
+            while ros.running and service.vio['state'] in ('running', 'external'):
+                for camera, frame in enumerate(ros.images):
+                    if frame is None:
+                        continue
+                    received, jpeg = frame
+                    if received == sent[camera] or time.monotonic() - received > 2:
+                        continue
+                    # One camera index byte followed by the original JPEG.
+                    await asyncio.wait_for(websocket.send_bytes(bytes([camera]) + jpeg), 3)
+                    sent[camera] = received
+                    last_sent = time.monotonic()
+                if time.monotonic() - last_sent >= 1:
+                    # Detect disconnected viewers even in pose-only sessions.
+                    await asyncio.wait_for(websocket.send_bytes(b''), 3)
+                    last_sent = time.monotonic()
+                await asyncio.sleep(1 / 30)
+            await websocket.close()
+        except (WebSocketDisconnect, OSError, asyncio.TimeoutError, RuntimeError):
+            pass
+        finally:
+            ros.image_viewers -= 1
 
     @app.websocket('/api/vio/trajectory')
     async def trajectory(websocket: WebSocket):

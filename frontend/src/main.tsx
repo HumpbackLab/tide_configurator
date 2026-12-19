@@ -1500,7 +1500,9 @@ function App() {
             </div>
           </div>
           <React.Suspense fallback={<section className="panel vio-trajectory-panel vio-trajectory-loading">正在载入轨迹视图…</section>}>
-            <VioTrajectory cpuPercent={state.cpu_percent} rosError={state.ros?.error} />
+            <VioTrajectory cpuPercent={state.cpu_percent} rosError={state.ros?.error}
+              showImages={connected && !singleCamera && !!state.ros?.connected &&
+                ["running", "external"].includes(state.vio?.state || "")} />
           </React.Suspense>
           <div className="vio-grid">
             <section className="panel vio-panel">
@@ -1521,7 +1523,7 @@ function App() {
                 </div>
                 <p className="field-hint">启动前会关闭相机预览；录制和数据取回完成后才能启动 VIO。</p>
                 {singleCamera ? <p className="field-hint">OpenVINS 发布位姿和跟踪状态。上方校验值仅对应估计器配置，不含相机和 IMU 标定文件。</p>
-                  : <p className="field-hint">“发送双目图像”开启时，同时发布左右目 JPEG 压缩图像，质量 {VIO_IMAGE_QUALITY}（编码器将 50 保留给自定义量化表）；关闭时只发布位姿和跟踪状态。</p>}
+                  : <p className="field-hint">“发送双目图像”开启时，设备发布左右目 JPEG，收到后自动在轨迹旁显示。关闭时只发布位姿和跟踪状态。</p>}
                 {state.vio?.state === "stopped" && state.vio.last_error &&
                   <p className="field-hint inline-error">上次退出：{state.vio.last_error}</p>}
               </div>

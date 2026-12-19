@@ -15,7 +15,7 @@ TideSense Nano (Hi3516CV610) supports monocular preview, camera and IMU recordin
 - Inspect calibration results, download reports and `schurvins.yaml`, or apply the configuration directly to the device.
 - Upload a SchurVINS release package, start and stop VIO, and view the SHA-256 of the current configuration.
 - Optionally publish stereo JPEG images while VIO runs; quality defaults to 49 and the switch is next to the start button.
-- View the live ROS 2 3D trajectory, tracking status, and device CPU usage on the VIO page.
+- View the live ROS 2 3D trajectory, stereo images, tracking status, and device CPU usage on the VIO page.
 - Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 fps, check light phase lock, or save the profile for startup.
 
 ## Requirements
@@ -136,6 +136,11 @@ When enabled, the configurator passes `SCHUR_JPEG_QUALITY=49` to the device and 
 `CompressedImage` messages. When disabled, only poses and tracking state are published.
 The default is 49 rather than 50 because the SG2002 encoder reserves 50 for a custom quantization table.
 JPEG publishing has no rate limiter or drop queue, so a slow subscriber backpressures capture and VIO.
+
+The stereo preview requires ROS 2 `sensor_msgs` on the computer. The VIO page shows the latest
+image from each camera alongside the trajectory as frames arrive. Each view clears after two seconds
+without a new frame. The trajectory returns to full width when neither camera is streaming.
+Leaving the VIO page releases the image subscriptions while trajectory logging continues.
 
 Before using live VIO trajectories, load your ROS 2 environment yourself (for example,
 `source /opt/ros/<distro>/setup.bash`) and ensure that the current Python can import `rclpy`.

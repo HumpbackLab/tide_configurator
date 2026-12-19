@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { VioImages } from "./VioImages";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
@@ -18,7 +19,11 @@ const toView = (position: number[]) => new THREE.Vector3(position[0], position[2
 const basis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
 const basisInverse = basis.clone().invert();
 
-export function VioTrajectory({ cpuPercent, rosError }: { cpuPercent?: number | null; rosError?: string }) {
+export function VioTrajectory({ cpuPercent, rosError, showImages }: {
+  cpuPercent?: number | null;
+  rosError?: string;
+  showImages: boolean;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [following, setFollowing] = useState(true);
@@ -200,18 +205,21 @@ export function VioTrajectory({ cpuPercent, rosError }: { cpuPercent?: number | 
       <div><p className="eyebrow">LIVE TRAJECTORY</p><h3>VIO 轨迹</h3></div>
       <span className={`badge ${tracking && !stale ? "good" : "neutral"}`}>{status}</span>
     </div>
-    <div className="vio-trajectory-stage" ref={host}>
-      <div className="vio-trajectory-overlay">
-        <span>设备 CPU <strong>{cpuPercent == null ? "—" : `${cpuPercent.toFixed(1)}%`}</strong></span>
-        <span>轨迹点 <strong>{points}</strong></span>
-        <span>坐标系 <strong>{frame || "—"}</strong></span>
+    <div className="vio-live">
+      <div className="vio-trajectory-stage" ref={host}>
+        <div className="vio-trajectory-overlay">
+          <span>设备 CPU <strong>{cpuPercent == null ? "—" : `${cpuPercent.toFixed(1)}%`}</strong></span>
+          <span>轨迹点 <strong>{points}</strong></span>
+          <span>坐标系 <strong>{frame || "—"}</strong></span>
+        </div>
+        <div className="vio-pose-readout">
+          <span>位置 · m</span>
+          <div>{["X", "Y", "Z"].map((axis, index) => <label key={axis}>{axis}<strong>{pose ? pose.position[index].toFixed(3) : "—"}</strong></label>)}</div>
+          <span>姿态 · ° · ZYX</span>
+          <div>{["Roll", "Pitch", "Yaw"].map((axis, index) => <label key={axis}>{axis}<strong>{pose ? pose.rpy[index].toFixed(1) : "—"}</strong></label>)}</div>
+        </div>
       </div>
-      <div className="vio-pose-readout">
-        <span>位置 · m</span>
-        <div>{["X", "Y", "Z"].map((axis, index) => <label key={axis}>{axis}<strong>{pose ? pose.position[index].toFixed(3) : "—"}</strong></label>)}</div>
-        <span>姿态 · ° · ZYX</span>
-        <div>{["Roll", "Pitch", "Yaw"].map((axis, index) => <label key={axis}>{axis}<strong>{pose ? pose.rpy[index].toFixed(1) : "—"}</strong></label>)}</div>
-      </div>
+      {showImages && <VioImages />}
     </div>
     <div className="vio-trajectory-footer">
       <span>拖动旋转 · 滚轮缩放 · 右键平移</span>
