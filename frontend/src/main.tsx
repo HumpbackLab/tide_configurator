@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import "./style.css";
+import { VioOutputFields, VIO_IMAGE_QUALITY, type VioOutputs } from "./VioOutputs";
 import { TargetBoard, type TargetSpec } from "./TargetBoard";
 import { AllanPanel, type AllanState } from "./AllanPanel";
 import { LightMeter } from "./LightMeter";
@@ -117,7 +118,7 @@ type Snapshot = {
   };
   frame?: { width: number; height: number; sequence: number; camera_mask?: number };
   preview_url?: string;
-  vio?: { state: string; pid?: number; path?: string; config?: string; config_sha256?: string | null; log?: string; last_error?: string };
+  vio?: Partial<VioOutputs> & { state: string; pid?: number; path?: string; config?: string; config_sha256?: string | null; log?: string; last_error?: string };
   vio_transfer?: { status: string; stage: string; bytes: number; total: number; error?: string; backup?: string };
   cpu_percent?: number | null;
   ros?: { connected: boolean; error: string };
@@ -142,7 +143,6 @@ const startupProfiles = {
 type StartupOptions = {
   program: "uvc" | "vio" | "none";
   uvc_profile: keyof typeof startupProfiles | "400p50-ae-lock";
-  vio_output: "pose" | "pose_images";
 };
 type StartupStatus = StartupOptions & { uvc_state: "stopped" | "switching" | "active" };
 type CameraOptions = {
@@ -190,7 +190,6 @@ const empty: Snapshot = {
   jobs: [],
   transfers: {},
 };
-const VIO_IMAGE_QUALITY = 49;
 const tabs = [
   ["calibration", "相机标定", Target],
   ["allan", "IMU 标定", Waves],
@@ -345,8 +344,8 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
     setPending(true);
     setMessage("");
     try {
-      const { program, uvc_profile, vio_output } = draft;
-      const data: StartupStatus = await api("/startup/settings", { program, uvc_profile, vio_output });
+      const { program, uvc_profile } = draft;
+      const data: StartupStatus = await api("/startup/settings", { program, uvc_profile });
       setSaved(data);
       setDraft(data);
       setMessage("已保存，下次开机生效。");
@@ -426,14 +425,7 @@ function StartupPanel({ connected, blocked = false, onBusy, children }:
               </summary>
               {children}
             </details>}
-            {draft.program === "vio" && <label className="field">
-              <span>VIO 输出</span>
-              <select value={draft.vio_output} disabled={disabled} onChange={(event) =>
-                setDraft({ ...draft, vio_output: event.target.value as StartupOptions["vio_output"] })}>
-                <option value="pose">只发位姿</option>
-                <option value="pose_images">位姿 + 左右目原图（JPEG）</option>
-              </select>
-            </label>}
+            {draft.program === "vio" && <p className="field-hint">开机使用「VIO 部署」中保存的输出配置。</p>}
           </>}
           {(error || (connected && !blocked && readError)) &&
             <p className="field-hint inline-error" role="alert">{error || readError}</p>}
@@ -568,8 +560,26 @@ function App() {
   const [password, setPassword] = useState("");
   const [vioPackage, setVioPackage] = useState<File | null>(null);
   const [vioUploadPercent, setVioUploadPercent] = useState(0);
-  const [vioImages, setVioImages] = useState(true);
-  const sendVioImages = !singleCamera && vioImages;
+  const [vioDraft, setVioDraft] = useState<VioOutputs | null>(null);
+  const [vioMessage, setVioMessage] = useState("");
+  const [vioReadError, setVioReadError] = useState("");
+  const vioRunning = ["running", "external"].includes(state.vio?.state || "");
+  const vioOptions = vioRunning && state.vio?.vio_output
+    ? { vio_output: state.vio.vio_output, mavlink: state.vio.mavlink, jpeg_quality: state.vio.jpeg_quality } : vioDraft;
+  const rosOff = vioRunning && state.vio?.vio_output === "off";
+  useEffect(() => {
+    setVioDraft(null);
+    setVioMessage("");
+    setVioReadError("");
+    if (!connected || singleCamera || deviceReconnecting || tab !== "vio" || vioRunning) return;
+    let active = true;
+    api("/startup/settings", undefined, "GET", AbortSignal.timeout(10000))
+      .then(({ vio_output, mavlink, jpeg_quality }) => {
+        if (active) setVioDraft({ vio_output, mavlink, jpeg_quality });
+      })
+      .catch((error) => { if (active) setVioReadError(error.message); });
+    return () => { active = false; };
+  }, [connected, singleCamera, deviceReconnecting, tab, vioRunning, state.device.host]);
   const vioProgram = singleCamera ? "OpenVINS" : "SchurVINS";
   const vioPackageInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState("");
@@ -1499,13 +1509,28 @@ function App() {
               <p>查看 ROS 2 实时轨迹与设备 CPU 占用率。</p>
             </div>
           </div>
-          <React.Suspense fallback={<section className="panel vio-trajectory-panel vio-trajectory-loading">正在载入轨迹视图…</section>}>
+          {rosOff ? <section className="panel vio-trajectory-panel panel-heading">
+            <h3>ROS 2 已关闭，实时轨迹和图像不可用</h3>
+            <span className="badge neutral">设备 CPU {state.cpu_percent == null ? "—" : `${state.cpu_percent.toFixed(1)}%`}</span>
+          </section> : <React.Suspense fallback={<section className="panel vio-trajectory-panel vio-trajectory-loading">正在载入轨迹视图…</section>}>
             <VioTrajectory cpuPercent={state.cpu_percent} rosError={state.ros?.error}
               showImages={connected && !singleCamera && !!state.ros?.connected &&
-                ["running", "external"].includes(state.vio?.state || "")} />
-          </React.Suspense>
+                vioRunning && state.vio?.vio_output !== "pose"} />
+          </React.Suspense>}
           <div className="vio-grid">
-            <section className="panel vio-panel">
+            <form className="panel vio-panel" onSubmit={(event) => {
+              event.preventDefault();
+              if (!singleCamera && !vioDraft) return;
+              const saveOnly = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement)?.value === "save";
+              setVioMessage("");
+              action(saveOnly ? "vio-save" : "vio-start", async () => {
+                await api(saveOnly ? "/vio/settings" : "/vio/start", vioDraft ? {
+                  ros: vioDraft.vio_output !== "off", images: vioDraft.vio_output === "pose_images",
+                  jpeg_quality: vioDraft.jpeg_quality ?? VIO_IMAGE_QUALITY, mavlink: vioDraft.mavlink,
+                } : undefined);
+                if (saveOnly) setVioMessage("已保存到设备，手动和开机启动均使用此配置。");
+              });
+            }}>
               <div className="panel-heading">
                 <div><p className="eyebrow">RUN STATUS</p><h3>运行状态</h3></div>
                 <span className={`badge ${state.vio?.state === "running" || state.vio?.state === "external" ? "good" : "neutral"}`}>
@@ -1523,32 +1548,31 @@ function App() {
                 </div>
                 <p className="field-hint">启动前会关闭相机预览；录制和数据取回完成后才能启动 VIO。</p>
                 {singleCamera ? <p className="field-hint">OpenVINS 发布位姿和跟踪状态。上方校验值仅对应估计器配置，不含相机和 IMU 标定文件。</p>
-                  : <p className="field-hint">“发送双目图像”开启时，设备发布左右目 JPEG，收到后自动在轨迹旁显示。关闭时只发布位姿和跟踪状态。</p>}
+                  : vioOptions ? <>
+                      <p className="field-hint">手动和开机启动共用以下配置。点击「启动 VIO」也会自动保存。</p>
+                      <VioOutputFields value={vioOptions} onChange={(value) => { setVioDraft(value); setVioMessage(""); }}
+                        disabled={!connected || !!busy || state.vio?.state !== "stopped"} />
+                    </> : connected && !vioRunning && !vioReadError && <p className="field-hint">正在读取 VIO 配置…</p>}
+                {vioReadError && <p className="field-hint inline-error" role="alert">{vioReadError}</p>}
+                {vioMessage && <p className="field-hint" role="status">{vioMessage}</p>}
                 {state.vio?.state === "stopped" && state.vio.last_error &&
                   <p className="field-hint inline-error">上次退出：{state.vio.last_error}</p>}
               </div>
               <div className="vio-panel-footer">
-                {!singleCamera && <label className={`vio-image-toggle ${!connected || !!busy || state.vio?.state !== "stopped" ? "disabled" : ""}`}>
-                  <input type="checkbox" checked={vioImages} onChange={(event) => setVioImages(event.target.checked)}
-                    disabled={!connected || !!busy || state.vio?.state !== "stopped"} />
-                  <span className="vio-switch" aria-hidden="true" />
-                  <span className="vio-image-toggle-copy">
-                    <strong>发送双目图像</strong>
-                    <small>JPEG 质量 {VIO_IMAGE_QUALITY}</small>
-                  </span>
-                </label>}
-                <button className="button primary" disabled={!connected || !!busy || samplingImu || recordingBusy || transferRunning || state.vio?.state !== "stopped"}
-                  onClick={() => action("vio-start", () => api("/vio/start", { images: sendVioImages, jpeg_quality: VIO_IMAGE_QUALITY }))}>
+                <button type="submit" className="button primary"
+                  disabled={!connected || !!busy || (!singleCamera && !vioDraft) || samplingImu || recordingBusy || transferRunning || state.vio?.state !== "stopped"}>
                   {busy === "vio-start" ? <LoaderCircle className="spin" size={16} /> : <Play size={16} />}
-                  {sendVioImages ? "启动 VIO 并发送图像" : "启动 VIO"}
+                  启动 VIO
                 </button>
-                <button className="button light" disabled={!connected || !!busy || !["running", "external"].includes(state.vio?.state || "")}
+                {!singleCamera && <button type="submit" value="save" className="button light"
+                  disabled={!connected || !!busy || !vioDraft || state.vio?.state !== "stopped"}>保存 VIO 配置</button>}
+                <button type="button" className="button light" disabled={!connected || !!busy || !vioRunning}
                   onClick={() => action("vio-stop", () => api("/vio/stop"))}>
                   {busy === "vio-stop" ? <LoaderCircle className="spin" size={16} /> : <Square size={15} />}
                   停止 VIO
                 </button>
               </div>
-            </section>
+            </form>
             <section className="panel vio-panel">
               <div className="panel-heading">
                 <div><p className="eyebrow">INSTALL PACKAGE</p><h3>上传部署</h3></div>

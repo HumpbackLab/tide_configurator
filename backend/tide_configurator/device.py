@@ -26,6 +26,11 @@ ROOT = Path(__file__).resolve().parents[2]
 STARTUP_SCRIPT = '/etc/init.d/S99z_tidesense_startup'
 
 
+def mavlink_config(options):
+    # A single line of JSON is also valid YAML for SchurVINS.
+    return json.dumps(dict(options, enabled=True), allow_nan=False) if options else ''
+
+
 class Device:
     def __init__(self, workspace: Path, board_id: str = 'tidesense'):
         self.workspace = workspace
@@ -90,19 +95,34 @@ class Device:
         self.require_stereo()
         if self.execute(['sh', '-c', 'if [ -x "$1" ]; then echo yes; fi', 'sh', STARTUP_SCRIPT]) != 'yes':
             raise RuntimeError('请先更新设备固件以启用开机设置')
-        return self.execute([STARTUP_SCRIPT, *arguments])
+        try:
+            return self.execute([STARTUP_SCRIPT, *arguments])
+        except RuntimeError as exc:
+            if 'configure requires' in str(exc) or 'usage:' in str(exc) or 'start-vio.sh: not found' in str(exc):
+                raise RuntimeError('请更新设备固件中的 S99z_tidesense_startup 和 start-vio.sh 以共用 VIO 配置') from exc
+            raise
 
     def startup_settings(self):
         with self.lock:
             return json.loads(self._startup('settings'))
 
-    def startup_settings_save(self, program, uvc_profile, vio_output):
+    def startup_settings_save(self, program, uvc_profile):
+        with self.lock:
+            return json.loads(self._startup('configure', program, uvc_profile))
+
+    def vio_settings_save(self, jpeg_quality, *, ros=True, mavlink=None):
         with self.lock:
             self.require_stereo()
-            host, device = self.ros_addresses()
-            domain = os.environ.get('ROS_DOMAIN_ID', '0')
-            return json.loads(self._startup('configure', program, uvc_profile, vio_output,
-                                            device, host, domain))
+            if type(jpeg_quality) is not int or not 0 <= jpeg_quality <= 99:
+                raise ValueError('JPEG 质量必须在 0..99 之间')
+            if jpeg_quality == 50:
+                raise ValueError('JPEG 质量 50 是编码器保留值，请使用 49 或 51')
+            if jpeg_quality and not ros:
+                raise ValueError('发送 ROS 2 图像需要先开启 ROS 2 VIO 消息')
+            mode = 'pose_images' if jpeg_quality else 'pose' if ros else 'off'
+            host, device, domain = self._vio_dds(ros)
+            return json.loads(self._startup('configure-vio', mode, device, host, domain,
+                                            str(jpeg_quality or 49), mavlink_config(mavlink)))
 
     def startup_uvc_stop(self):
         with self.lock:
@@ -409,13 +429,25 @@ class Device:
                 return {'state': 'unsupported'}
             board = self._vio_board()
             output = self._board_script('vio-status.sh', board.vio)
-            state, _, value = output.partition(' ')
+            status, _, environment = output.partition('\n')
+            state, _, value = status.partition(' ')
             if state not in ('running', 'external', 'stopped'):
                 raise RuntimeError('设备返回了无效的 VIO 状态')
             result = dict(state=state, pid=int(value) if value.isdigit() else None,
                           path=board.vio, config=board.vio_config,
                           log=board.vio_output + ('/configurator-live.log'
                               if board.id == 'tidesense_nano' else '/vio.log'))
+            if environment:
+                options = dict(line.split('=', 1) for line in environment.splitlines() if '=' in line)
+                if 'SCHUR_ROS' in options:
+                    quality = options.get('SCHUR_JPEG_QUALITY', '0')
+                    images = quality.isdecimal() and int(quality) > 0
+                    if images:
+                        result['jpeg_quality'] = int(quality)
+                    result['vio_output'] = ('off' if options['SCHUR_ROS'] == '0' else
+                                            'pose_images' if images else 'pose')
+                if 'TIDE_VIO_MAVLINK' in options:
+                    result['mavlink'] = json.loads(options['TIDE_VIO_MAVLINK'] or 'null')
             try:
                 parts = self.execute(['sha256sum', board.vio_config]).split()
                 digest = parts[0] if parts else ''
@@ -442,26 +474,33 @@ class Device:
         return (str(ip_address(connection.getsockname()[0])),
                 str(ip_address(connection.getpeername()[0])))
 
-    def vio_start(self, jpeg_quality=0):
+    def _vio_dds(self, enabled):
+        if not enabled:
+            return '127.0.0.1', '127.0.0.1', '0'
+        host, device = self.ros_addresses()
+        domain = os.environ.get('ROS_DOMAIN_ID', '0')
+        if not domain.isdecimal() or not 0 <= int(domain) <= 232:
+            raise ValueError('ROS_DOMAIN_ID 必须在 0..232 之间')
+        return host, device, domain
+
+    def vio_start(self, options=None):
         with self.lock:
-            if type(jpeg_quality) is not int or not 0 <= jpeg_quality <= 99:
-                raise ValueError('JPEG 质量必须在 0..99 之间')
-            if jpeg_quality == 50:
-                raise ValueError('JPEG 质量 50 是编码器保留值，请使用 49 或 51')
-            if jpeg_quality and self.board.camera_count == 1:
-                raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
             if self.remote:
                 raise RuntimeError('启动 VIO 前请先关闭采集预览')
             if self.vio_status()['state'] != 'stopped':
                 raise RuntimeError('VIO 已在运行')
-            local_address, peer_address = self.ros_addresses()
-            domain = int(os.environ.get('ROS_DOMAIN_ID', '0'))
-            if not 0 <= domain <= 232:
-                raise ValueError('ROS_DOMAIN_ID 必须在 0..232 之间')
             board = self._vio_board(require_sd=True)
-            self._board_script('vio-start.sh', board.vio, board.vio_config,
-                               board.vio_output, board.camera_settings,
-                               peer_address, local_address, domain, jpeg_quality, timeout=20)
+            if board.camera_count == 1:
+                if options is not None:
+                    raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
+                host, device, domain = self._vio_dds(True)
+                self._board_script('vio-start.sh', board.vio, board.vio_config,
+                                   board.vio_output, board.camera_settings,
+                                   device, host, int(domain), 0, timeout=20)
+            else:
+                if options is not None:
+                    self.vio_settings_save(**options)
+                self._startup('start-vio')
             status = self.vio_status()
             if status['state'] == 'stopped':
                 raise RuntimeError('VIO 启动后立即退出；请查看设备日志')
