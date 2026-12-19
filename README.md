@@ -13,7 +13,7 @@ TideConfigurator 是运行在电脑上的 TideSense 配置工具。SG2002 双目
 - 查看标定结果，下载报告和 `schurvins.yaml`，或直接将配置应用到设备。
 - 上传 SchurVINS 发布包，启动、停止 VIO，并查看当前配置的 SHA-256。
 - 启动 VIO 时可同时发布左右目 JPEG 压缩图像，默认质量 49，可在启动按钮旁关闭。
-- 在 VIO 页面查看 ROS 2 实时三维轨迹、跟踪状态和设备 CPU 占用率。
+- 在 VIO 页面查看 ROS 2 实时三维轨迹、双目画面、跟踪状态和设备 CPU 占用率。
 - 在「设置」选择开机启动 UVC、VIO 或 None，并保存到设备。默认启动 640×400 @40 fps 的 UVC。
 - 一键启动 50 fps [双目模拟事件预览](#双目模拟事件预览)，查看灯光锁相状态，或将事件档设为开机默认档位。
 - 在 640×400 @50 fps 防频闪档使用双目同步自动曝光，可选灯光锁相以减轻室内灯光引起的明暗波动。
@@ -103,6 +103,8 @@ SchurVINS 默认使用原生 ROS 2 DDS，并发布 `/tidesense/pose` 和 `/tides
 配置器将 `SCHUR_PREDICTION=0` 传给 SchurVINS，使 ROS 2 只发布视觉校正频率的位姿（约 20 Hz）。每条收到的 ROS 2 位姿都按原时间戳写入电脑端 `data/vio-trajectories/<会话 ID>.jsonl`，不限制点数；VIO 页面可下载当前会话的完整记录。网页轨迹按块增量绘制，保留全部收到的点，并显示位置 XYZ（米）及四元数换算的 ZYX 欧拉角 Roll/Pitch/Yaw（度）。板端 `poses.csv` 仍保存估计器输出的视觉校正位姿；电脑端 JSONL 记录 ROS 2 实际收到的消息。
 
 VIO 页面启动按钮旁的“发送双目图像”开关默认开启。开启时配置器向设备传入 `SCHUR_JPEG_QUALITY=49`，并发布 `/tidesense/cam0/image_raw/compressed` 和 `/tidesense/cam1/image_raw/compressed` 两路 JPEG `CompressedImage`；关闭时只发布位姿和跟踪状态。默认使用 49 而不是 50，因为 SG2002 编码器把 50 保留为自定义量化表。JPEG 发布没有主动限速或丢帧队列，慢订阅者会对采集和 VIO 形成背压。
+
+电脑端的 ROS 2 环境需包含 `sensor_msgs` 才能预览图像。打开「VIO 部署」页后，收到图像时会自动在轨迹旁显示左右目。每路只预览最新一帧，连续 2 秒没有新帧就清除该路画面。两路都没有图像时，轨迹恢复全宽。离开此页会取消图像订阅，轨迹仍会继续记录。
 
 使用 VIO 实时轨迹前，自行加载所需的 ROS 2 环境（例如 `source /opt/ros/<发行版>/setup.bash`），并确保当前 Python 可以导入 `rclpy`。`run.sh` 沿用当前 ROS domain、DDS 实现及其配置。电脑端 ROS 2 不可用时，仍可启动板端 VIO，网页会显示轨迹订阅错误。其他功能无需 ROS 2 环境。手动在设备上启动原生 DDS 版 SchurVINS 时默认发布 ROS 2 消息；`SCHUR_ROS=0` 可关闭。
 
