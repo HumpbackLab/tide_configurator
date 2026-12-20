@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import "./style.css";
 import { VioOutputFields, VIO_IMAGE_QUALITY, type VioOutputs } from "./VioOutputs";
+import { rememberMount, restoreMount } from "./mountDraft";
 import { TargetBoard, type TargetSpec } from "./TargetBoard";
 import { AllanPanel, type AllanState } from "./AllanPanel";
 import { LightMeter } from "./LightMeter";
@@ -561,25 +562,36 @@ function App() {
   const [vioPackage, setVioPackage] = useState<File | null>(null);
   const [vioUploadPercent, setVioUploadPercent] = useState(0);
   const [vioDraft, setVioDraft] = useState<VioOutputs | null>(null);
+  const vioSaved = useRef<VioOutputs | null>(null);
+  const mountKey = `tide:vio-mount:${state.device.fingerprint ?? state.device.host}`;
+  const mountNotice = "安装角或坐标系已修改，保存配置或启动 VIO 后写入设备。";
   const [vioMessage, setVioMessage] = useState("");
   const [vioReadError, setVioReadError] = useState("");
   const vioRunning = ["running", "external"].includes(state.vio?.state || "");
   const vioOptions = vioRunning && state.vio?.vio_output
-    ? { vio_output: state.vio.vio_output, mavlink: state.vio.mavlink, jpeg_quality: state.vio.jpeg_quality } : vioDraft;
+    ? { vio_output: state.vio.vio_output, output_frame: state.vio.output_frame,
+        mount_rpy_deg: state.vio.mount_rpy_deg, mavlink: state.vio.mavlink, jpeg_quality: state.vio.jpeg_quality }
+    : vioDraft;
   const rosOff = vioRunning && state.vio?.vio_output === "off";
   useEffect(() => {
     setVioDraft(null);
+    vioSaved.current = null;
     setVioMessage("");
     setVioReadError("");
     if (!connected || singleCamera || deviceReconnecting || tab !== "vio" || vioRunning) return;
     let active = true;
     api("/startup/settings", undefined, "GET", AbortSignal.timeout(10000))
-      .then(({ vio_output, mavlink, jpeg_quality }) => {
-        if (active) setVioDraft({ vio_output, mavlink, jpeg_quality });
+      .then(({ vio_output, output_frame = "flu", mount_rpy_deg, mavlink, jpeg_quality }) => {
+        if (!active) return;
+        const saved = { vio_output, output_frame, mount_rpy_deg, mavlink, jpeg_quality };
+        vioSaved.current = saved;
+        const draft = restoreMount(mountKey, saved);
+        setVioDraft(draft);
+        if (draft !== saved) setVioMessage(mountNotice);
       })
       .catch((error) => { if (active) setVioReadError(error.message); });
     return () => { active = false; };
-  }, [connected, singleCamera, deviceReconnecting, tab, vioRunning, state.device.host]);
+  }, [connected, singleCamera, deviceReconnecting, tab, vioRunning, state.device.host, mountKey]);
   const vioProgram = singleCamera ? "OpenVINS" : "SchurVINS";
   const vioPackageInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState("");
@@ -1527,8 +1539,14 @@ function App() {
                 await api(saveOnly ? "/vio/settings" : "/vio/start", vioDraft ? {
                   ros: vioDraft.vio_output !== "off", images: vioDraft.vio_output === "pose_images",
                   jpeg_quality: vioDraft.jpeg_quality ?? VIO_IMAGE_QUALITY, mavlink: vioDraft.mavlink,
+                  output_frame: vioDraft.output_frame,
+                  mount_rpy_deg: vioDraft.mount_rpy_deg,
                 } : undefined);
-                if (saveOnly) setVioMessage("已保存到设备，手动和开机启动均使用此配置。");
+                if (vioDraft) {
+                  rememberMount(mountKey, vioDraft);
+                  vioSaved.current = vioDraft;
+                }
+                setVioMessage(saveOnly ? "已保存到设备，手动和开机启动均使用此配置。" : "");
               });
             }}>
               <div className="panel-heading">
@@ -1550,7 +1568,11 @@ function App() {
                 {singleCamera ? <p className="field-hint">OpenVINS 发布位姿和跟踪状态。上方校验值仅对应估计器配置，不含相机和 IMU 标定文件。</p>
                   : vioOptions ? <>
                       <p className="field-hint">手动和开机启动共用以下配置。点击「启动 VIO」也会自动保存。</p>
-                      <VioOutputFields value={vioOptions} onChange={(value) => { setVioDraft(value); setVioMessage(""); }}
+                      <VioOutputFields value={vioOptions} onChange={(value) => {
+                        setVioDraft(value);
+                        const pending = vioSaved.current && rememberMount(mountKey, vioSaved.current, value);
+                        setVioMessage(pending ? mountNotice : "");
+                      }}
                         disabled={!connected || !!busy || state.vio?.state !== "stopped"} />
                     </> : connected && !vioRunning && !vioReadError && <p className="field-hint">正在读取 VIO 配置…</p>}
                 {vioReadError && <p className="field-hint inline-error" role="alert">{vioReadError}</p>}

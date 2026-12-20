@@ -274,13 +274,29 @@ def test_vio_start_uses_ssh_addresses_host_ros_domain_and_jpeg_quality(tmp_path,
     device.vio_status = MagicMock(side_effect=[{'state': 'stopped'}, {'state': 'running'}])
     device._startup = MagicMock(return_value='{}')
     assert device.vio_start({'jpeg_quality': 49})['state'] == 'running'
-    assert device._startup.call_args_list[0].args == (
+    assert device._startup.call_args_list[0].args == ('settings',)
+    assert device._startup.call_args_list[1].args == (
         'configure-vio', 'pose_images', '192.168.42.99', '192.168.42.5', '37', '49', '')
     device._startup.assert_called_with('start-vio')
     device._startup.reset_mock()
     device.vio_status = MagicMock(side_effect=[{'state': 'stopped'}, {'state': 'running'}])
     assert device.vio_start()['state'] == 'running'
     device._startup.assert_called_once_with('start-vio')
+
+
+@pytest.mark.parametrize('frame', ['frd', 'flu'])
+def test_vio_partial_update_keeps_saved_mount_for_next_start(tmp_path, frame):
+    device = Device(tmp_path)
+    device.ros_addresses = lambda: ('192.168.123.1', '192.168.123.99')
+    device.execute = MagicMock(return_value='output_frame')
+    saved = dict(enabled=False, output_frame=frame, mount_rpy_deg=[12.5, -90, 0])
+    device._startup = MagicMock(return_value=json.dumps(dict(mavlink=saved)))
+    device.vio_status = MagicMock(side_effect=[{'state': 'stopped'}, {'state': 'running'}])
+    device.vio_start({'jpeg_quality': 49})
+    read, write, start = device._startup.call_args_list
+    assert read.args == ('settings',) and start.args == ('start-vio',)
+    assert write.args[:2] == ('configure-vio', 'pose_images')
+    assert json.loads(write.args[-1]) == saved
 
 
 def test_vio_start_rejects_invalid_jpeg_quality(tmp_path):
@@ -301,11 +317,11 @@ def test_vio_start_api_controls_stereo_jpeg_publishing(tmp_path):
         state.ros.stop = AsyncMock()
 
         assert client.post('/api/vio/start', json={'images': True}).json()['pid'] == 42
-        state.device.vio_start.assert_called_once_with(dict(jpeg_quality=49, ros=True, mavlink=None))
+        state.device.vio_start.assert_called_once_with(dict(jpeg_quality=49, ros=True, mavlink=None, output_frame=None, mount_rpy_deg=None))
 
         state.device.vio_start.reset_mock()
         assert client.post('/api/vio/start', json={'images': False, 'jpeg_quality': 80}).json()['pid'] == 42
-        state.device.vio_start.assert_called_once_with(dict(jpeg_quality=0, ros=True, mavlink=None))
+        state.device.vio_start.assert_called_once_with(dict(jpeg_quality=0, ros=True, mavlink=None, output_frame=None, mount_rpy_deg=None))
 
         state.device.vio_start.reset_mock()
         assert client.post('/api/vio/start').json()['pid'] == 42
@@ -422,7 +438,8 @@ def test_apply_script_backs_up_and_updates_manifest(tmp_path):
 
 @pytest.mark.parametrize('ros,images,mode', [(False, False, 'off'), (True, False, 'pose'), (True, True, 'pose_images')])
 @pytest.mark.parametrize('serial', [False, True])
-def test_vio_output_combinations(tmp_path, monkeypatch, ros, images, mode, serial):
+@pytest.mark.parametrize('frame', ['frd', 'flu'])
+def test_vio_output_combinations(tmp_path, monkeypatch, ros, images, mode, serial, frame):
     with TestClient(create_app(tmp_path)) as client:
         state = client.app.state.console
         device = state.device
@@ -432,15 +449,17 @@ def test_vio_output_combinations(tmp_path, monkeypatch, ros, images, mode, seria
         monkeypatch.setenv('ROS_DOMAIN_ID', '1' if ros else 'invalid')
         state.ros.start = AsyncMock()
         state.ros.stop = AsyncMock()
-        device.execute = MagicMock(return_value='')
-        mav = {'baud': 460800, 'system_id': 17, 'mount_rpy_deg': [0, -90, 0]} if serial else None
-        config = dict(mav, enabled=True) if serial else None
+        device.execute = MagicMock(return_value='output_frame')
+        mav = {'baud': 460800, 'system_id': 17} if serial else None
+        config = dict(mav or {}, enabled=serial, output_frame=frame, mount_rpy_deg=[0, -90, 0])
         running = 'running 42\nSCHUR_ROS=%d\nSCHUR_JPEG_QUALITY=%d\nTIDE_VIO_MAVLINK=%s' % (
-            ros, 49 if images else 0, json.dumps(config) if serial else '')
+            ros, 49 if images else 0, json.dumps(config))
         device._board_script = MagicMock(side_effect=['stopped', running, running])
-        device._startup = MagicMock(return_value='{}')
-        outputs = {'ros': ros, 'images': images, 'mavlink': mav}
-        assert client.post('/api/vio/settings', json=outputs).status_code == 200
+        device._startup = MagicMock(return_value=json.dumps({'mavlink': config}))
+        outputs = dict(ros=ros, images=images, mavlink=mav, output_frame=frame, mount_rpy_deg=[0, -90, 0])
+        saved = client.post('/api/vio/settings', json=outputs)
+        assert saved.status_code == 200, saved.text
+        assert saved.json() == dict(mavlink=mav, output_frame=frame, mount_rpy_deg=[0, -90, 0])
         args = device._startup.call_args.args
         assert args[:2] == ('configure-vio', mode)
         assert args[4:6] == (str(int(ros)), '49')
@@ -451,7 +470,9 @@ def test_vio_output_combinations(tmp_path, monkeypatch, ros, images, mode, seria
         assert response.status_code == 200, response.text
         assert [call.args for call in device._startup.call_args_list] == [args, ('start-vio',)]
         assert response.json()['vio_output'] == mode
-        assert response.json()['mavlink'] == config
+        assert response.json()['mavlink'] == mav
+        assert response.json()['output_frame'] == frame
+        assert response.json()['mount_rpy_deg'] == [0, -90, 0]
         state.vio = {'state': 'stopped'}
         assert client.get('/api/vio/status').json() == response.json()
         assert state.ros.start.await_count == (2 if ros else 0)
@@ -472,6 +493,9 @@ def test_invalid_vio_outputs_are_rejected(tmp_path):
         for mav in ({}, {'mount_rpy_deg': [0, 181, 0]}, {'mount_rpy_deg': [0, 0, 0], 'baud': 1234},
                     {'mount_rpy_deg': [0, 0, 0], 'system_id': 0}):
             assert client.post('/api/vio/start', json={'mavlink': mav}).status_code == 422
+        for data in ({'output_frame': 'frd'}, {'output_frame': 'ned'}, {'output_frame': 'flu', 'mount_rpy_deg': [0, 181, 0]},
+                     {'output_frame': 'raw', 'mavlink': {'mount_rpy_deg': [0, 0, 0]}}):
+            assert client.post('/api/vio/start', json=data).status_code == 422
         device.vio_start.assert_not_called()
 
 
@@ -488,3 +512,40 @@ def test_start_without_options_uses_saved_serial_only_settings(tmp_path, body):
         assert client.post('/api/vio/start', json=body).status_code == 200
         assert [call.args for call in device._startup.call_args_list] == [('settings',), ('start-vio',)]
         state.ros.start.assert_not_awaited()
+
+
+def test_legacy_mount_and_old_binary(tmp_path):
+    with TestClient(create_app(tmp_path)) as client:
+        device = client.app.state.console.device
+        device.info = {'connected': True}
+        device.ros_addresses = lambda: ('127.0.0.1', '127.0.0.1')
+        legacy = {'enabled': True, 'mount_rpy_deg': [0, -45, 0], 'baud': 230400, 'system_id': 2}
+        device._startup = MagicMock(return_value=json.dumps({'mavlink': legacy}))
+        settings = client.get('/api/startup/settings').json()
+        assert settings == dict(output_frame='frd', mount_rpy_deg=[0, -45, 0], mavlink=dict(baud=230400, system_id=2))
+        device._startup.reset_mock()
+        device.execute = MagicMock(return_value='SCHUR_MAVLINK_CONFIG')
+        response = client.post('/api/vio/settings', json=settings)
+        assert response.status_code == 400 and 'SchurVINS' in response.text
+        device._startup.assert_not_called()
+        device.execute = MagicMock(return_value='output_frame')
+        assert client.post('/api/vio/settings', json={'mavlink': legacy}).json() == settings
+        assert json.loads(device._startup.call_args.args[6]) == dict(legacy, output_frame='frd')
+        assert client.post('/api/vio/settings', json={'mavlink': dict(legacy, enabled=False)}).status_code == 200
+        assert json.loads(device._startup.call_args.args[6])['enabled'] is False
+
+
+@pytest.mark.parametrize('retired', ['raw', 'imu_level'])
+def test_old_output_frame_preserves_mount_on_read_but_cannot_be_saved(tmp_path, retired):
+    with TestClient(create_app(tmp_path)) as client:
+        device = client.app.state.console.device
+        device.info = {'connected': True}
+        old = dict(enabled=False, output_frame=retired, mount_rpy_deg=[10, -30, 90])
+        device._startup = MagicMock(return_value=json.dumps({'mavlink': old}))
+        settings = client.get('/api/startup/settings').json()
+        assert settings == dict(mount_rpy_deg=old['mount_rpy_deg'], mavlink=None)
+        device._startup.reset_mock()
+        for frame in (retired, None):
+            response = client.post('/api/vio/settings', json=dict(settings, output_frame=frame))
+            assert response.status_code == 422
+        device._startup.assert_not_called()

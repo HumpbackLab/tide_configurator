@@ -26,9 +26,19 @@ ROOT = Path(__file__).resolve().parents[2]
 STARTUP_SCRIPT = '/etc/init.d/S99z_tidesense_startup'
 
 
-def mavlink_config(options):
-    # A single line of JSON is also valid YAML for SchurVINS.
-    return json.dumps(dict(options, enabled=True), allow_nan=False) if options else ''
+def unpack_pose_config(settings):
+    # Existing firmware transports one YAML-compatible JSON object under "mavlink".
+    # Its enabled flag only controls UART. The frame and mount apply to both outputs.
+    config = settings.get('mavlink')
+    if config:
+        enabled = config.get('enabled', True)
+        frame = config.get('output_frame', 'frd' if enabled else None)
+        if frame in ('frd', 'flu'):
+            settings['output_frame'] = frame
+        settings['mount_rpy_deg'] = config.get('mount_rpy_deg')
+        settings['mavlink'] = ({'baud': config.get('baud', 115200), 'system_id': config.get('system_id', 1)}
+                               if enabled else None)
+    return settings
 
 
 class Device:
@@ -104,13 +114,13 @@ class Device:
 
     def startup_settings(self):
         with self.lock:
-            return json.loads(self._startup('settings'))
+            return unpack_pose_config(json.loads(self._startup('settings')))
 
     def startup_settings_save(self, program, uvc_profile):
         with self.lock:
-            return json.loads(self._startup('configure', program, uvc_profile))
+            return unpack_pose_config(json.loads(self._startup('configure', program, uvc_profile)))
 
-    def vio_settings_save(self, jpeg_quality, *, ros=True, mavlink=None):
+    def vio_settings_save(self, jpeg_quality, *, ros=True, output_frame=None, mount_rpy_deg=None, mavlink=None):
         with self.lock:
             self.require_stereo()
             if type(jpeg_quality) is not int or not 0 <= jpeg_quality <= 99:
@@ -121,8 +131,20 @@ class Device:
                 raise ValueError('发送 ROS 2 图像需要先开启 ROS 2 VIO 消息')
             mode = 'pose_images' if jpeg_quality else 'pose' if ros else 'off'
             host, device, domain = self._vio_dds(ros)
-            return json.loads(self._startup('configure-vio', mode, device, host, domain,
-                                            str(jpeg_quality or 49), mavlink_config(mavlink)))
+            # Older clients can change just ROS/image publishing. The board writes
+            # the whole configuration on configure-vio, so retain the installation.
+            if output_frame is None:
+                previous = self.startup_settings()
+                output_frame = previous.get('output_frame')
+                mount_rpy_deg = previous.get('mount_rpy_deg')
+            config = ''
+            if output_frame is not None:
+                if 'output_frame' not in self.execute([self.board.vio, '--help']):
+                    raise RuntimeError('请先部署支持共用输出坐标系的新版 SchurVINS')
+                config = json.dumps(dict(mavlink or {}, enabled=mavlink is not None, output_frame=output_frame,
+                                         mount_rpy_deg=mount_rpy_deg), allow_nan=False)
+            saved = self._startup('configure-vio', mode, device, host, domain, str(jpeg_quality or 49), config)
+            return unpack_pose_config(json.loads(saved))
 
     def startup_uvc_stop(self):
         with self.lock:
@@ -448,6 +470,7 @@ class Device:
                                             'pose_images' if images else 'pose')
                 if 'TIDE_VIO_MAVLINK' in options:
                     result['mavlink'] = json.loads(options['TIDE_VIO_MAVLINK'] or 'null')
+                    unpack_pose_config(result)
             try:
                 parts = self.execute(['sha256sum', board.vio_config]).split()
                 digest = parts[0] if parts else ''

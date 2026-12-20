@@ -18,7 +18,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, SecretStr, StrictBool
+from pydantic import BaseModel, Field, SecretStr, StrictBool, model_validator
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -65,7 +65,6 @@ MountAngle = Annotated[float, Field(ge=-180, le=180, strict=True)]
 class MavlinkSettings(BaseModel):
     baud: Literal[115200, 230400, 460800, 921600] = 115200
     system_id: int = Field(default=1, ge=1, le=255, strict=True)
-    mount_rpy_deg: tuple[MountAngle, MountAngle, MountAngle]
 
 
 class StartupSettings(BaseModel):
@@ -76,13 +75,42 @@ class StartupSettings(BaseModel):
 class VioStart(BaseModel):
     ros: StrictBool = True
     images: StrictBool = False
+    output_frame: Literal['frd', 'flu'] | None = None
+    mount_rpy_deg: tuple[MountAngle, MountAngle, MountAngle] | None = None
     mavlink: MavlinkSettings | None = None
     jpeg_quality: int = Field(default=49, ge=1, le=99)
+
+    @model_validator(mode='before')
+    @classmethod
+    def legacy_mount(cls, data):
+        # Earlier clients put the mounting angles inside the serial settings.
+        if not isinstance(data, dict) or not isinstance(data.get('mavlink'), dict):
+            return data
+        serial = dict(data['mavlink'])
+        enabled = serial.pop('enabled', True)
+        if type(enabled) is not bool:
+            raise ValueError('串口开关必须为布尔值')
+        if 'mount_rpy_deg' in serial:
+            angles = serial.pop('mount_rpy_deg')
+            if 'mount_rpy_deg' in data and data['mount_rpy_deg'] != angles:
+                raise ValueError('安装角度冲突')
+            data = dict(data, output_frame=data.get('output_frame', 'frd'), mount_rpy_deg=angles)
+        return dict(data, mavlink=serial if enabled else None)
+
+    @model_validator(mode='after')
+    def validate_frame(self):
+        if self.output_frame is None:
+            if self.mavlink or self.mount_rpy_deg is not None:
+                raise ValueError('请选择 FRD 或 FLU 输出坐标系')
+        elif self.mount_rpy_deg is None:
+            raise ValueError('请选择安装方向或填写安装角度')
+        return self
 
     def output_options(self):
         if self.images and not self.ros:
             raise ValueError('发送 ROS 2 图像需要先开启 ROS 2 VIO 消息')
         return dict(ros=self.ros, jpeg_quality=self.jpeg_quality if self.images else 0,
+                    output_frame=self.output_frame, mount_rpy_deg=self.mount_rpy_deg,
                     mavlink=self.mavlink.model_dump() if self.mavlink else None)
 
 
@@ -840,7 +868,7 @@ def create_app(workspace=None):
                 raise ValueError('请先停止录制并等待数据取回完成')
             options = None
             if service.device.board.camera_count == 1:
-                if body and (body.images or not body.ros or body.mavlink):
+                if body and (body.images or not body.ros or body.output_frame is not None):
                     raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
                 ros = True
             elif body and body.model_fields_set:

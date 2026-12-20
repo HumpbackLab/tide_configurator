@@ -415,6 +415,7 @@ h1 {
   gap: 10px;
 }
 .vio-serial-row .field { margin: 0; min-width: 0; }
+.mount-explanation { color: #525252; font-size: 12px; line-height: 1.7; }
 .vio-serial-presets {
   display: flex;
   align-items: center;
@@ -423,13 +424,33 @@ h1 {
   color: #525252;
   font-size: 11px;
 }
-.vio-serial-presets button {
+.vio-serial-presets button, .mount-diagram button {
   background: transparent;
   border: none;
   padding: 4px;
   color: var(--blue);
 }
-.vio-serial-presets button:hover { text-decoration: underline; }
+.mount-diagram button { display: flex; align-items: center; gap: 5px; margin: 8px 0 0 -4px; }
+.vio-serial-presets button:hover, .mount-diagram button:hover { text-decoration: underline; }
+.mount-diagram {
+  margin: 0;
+  border: 1px solid #dce5ef;
+  background: #f6f9fd;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-evenly;
+  color: #354a65;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.mount-diagram > svg { width: min(100%, 260px); }
+.mount-diagram figcaption { flex: 1 1 156px; max-width: 290px; padding: 12px 16px; }
+.mount-diagram dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); }
+.mount-diagram dt { margin-top: 8px; font-weight: 600; }
+.mount-diagram dt::before { content: "➜"; margin-right: 6px; }
+.mount-diagram dd { margin: 0; }
+.mount-diagram p { margin-top: 6px; }
 .vio-output-toggle {
   display: inline-flex;
   align-items: center;

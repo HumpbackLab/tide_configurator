@@ -131,9 +131,12 @@ Stereo devices require updated copies of `/etc/init.d/S99z_tidesense_startup` an
 Both the manual `start-vio` command and the boot `start` command use the same launcher.
 
 - Turning off ROS 2 VIO messages also clears and disables stereo images. The live trajectory and image previews require ROS 2.
-- Serial MAVLink can run alone or alongside ROS 2. Deploy SchurVINS with `SCHUR_MAVLINK_CONFIG` support. The configurator preserves `/mnt/data/tide-configurator/mavlink.yaml`.
+- Serial MAVLink can run alone or alongside ROS 2. Deploy SchurVINS with `output_frame` support before selecting FRD or FLU.
+- ROS 2 and MAVLink share one mounting rotation and output frame. Choose FRD (forward, right, down, recommended for PX4) or FLU (forward, left, up). ROS 2 uses `odom_frd` or `odom_flu` respectively. Local X follows the horizontal projection of the first valid vehicle heading and stays fixed. The configurator preserves `/mnt/data/tide-configurator/mavlink.yaml`.
+- Enter mount angles in vehicle FRD for both output conventions. Changing the output frame flips the Y and Z axes in the diagram while keeping the stereo camera direction and mounting angles fixed. The form initially selects FLU for unconfigured devices. Choose a preset or enter all three angles before saving or starting manually.
+- Saving or starting VIO writes the mounting angles and output frame to the device for future starts. The browser keeps pending edits to these fields per device across reloads and discards them if the device settings for either field change.
 - Connect U10 (`/dev/ttyS1`) and match the baud rate and system ID to PX4. Choose a mounting preset or enter the
-  left camera's FRD orientation relative to the vehicle FRD frame in roll, pitch and yaw degrees.
+  stereo camera's FRD orientation relative to the vehicle FRD frame in roll, pitch and yaw degrees.
   Use `[0, 0, 0]` for upright forward and `[0, -90, 0]` for downward with the top of the image facing forward.
 
 With `SCHUR_PREDICTION=0`, both outputs use the visual correction rate (approximately 20 Hz).

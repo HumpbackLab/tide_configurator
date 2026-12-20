@@ -15,9 +15,11 @@ type PoseReadout = { position: number[]; rpy: number[] };
 type PathChunk = { line: THREE.Line; positions: Float32Array; count: number; segment: number };
 const CHUNK_POINTS = 1024;
 
-const toView = (position: number[]) => new THREE.Vector3(position[0], position[2], -position[1]);
-const basis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-const basisInverse = basis.clone().invert();
+// Three.js is Y-up. Keep the numeric readouts in the published coordinate frame.
+const upBasis = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const downBasis = upBasis.clone().invert();
+const toView = ({ position: [x, y, z], frame }: Point) =>
+  frame === "odom_frd" ? new THREE.Vector3(x, -z, y) : new THREE.Vector3(x, z, -y);
 
 export function VioTrajectory({ cpuPercent, rosError, showImages }: {
   cpuPercent?: number | null;
@@ -91,7 +93,7 @@ export function VioTrajectory({ cpuPercent, rosError, showImages }: {
 
     function appendPoint(point: Point) {
       if (point.seq <= lastSequence) return;
-      const position = toView(point.position);
+      const position = toView(point);
       const previous = active && active.segment === point.segment ? lastPosition : null;
       if (!active || active.segment !== point.segment || active.count >= CHUNK_POINTS) {
         const positions = new Float32Array(CHUNK_POINTS * 3);
@@ -120,10 +122,14 @@ export function VioTrajectory({ cpuPercent, rosError, showImages }: {
     }
 
     function updateLatest(point: Point) {
-      latest = toView(point.position);
+      latest = toView(point);
       marker.position.copy(latest);
       const quaternion = new THREE.Quaternion(...point.orientation as [number, number, number, number]).normalize();
-      marker.quaternion.copy(basis).multiply(quaternion).multiply(basisInverse);
+      const frd = point.frame === "odom_frd";
+      const basis = frd ? downBasis : upBasis;
+      axes.quaternion.copy(basis);
+      markerAxes.quaternion.copy(basis);
+      marker.quaternion.copy(basis).multiply(quaternion).multiply(frd ? upBasis : downBasis);
       marker.visible = true;
       const angles = new THREE.Euler().setFromQuaternion(quaternion, "ZYX");
       setPose({ position: point.position, rpy: [angles.x, angles.y, angles.z].map(THREE.MathUtils.radToDeg) });
