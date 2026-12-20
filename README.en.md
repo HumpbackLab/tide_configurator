@@ -16,7 +16,7 @@ TideSense Nano (Hi3516CV610) supports monocular preview, camera and IMU recordin
 - Upload a SchurVINS release package, start and stop VIO, and view the SHA-256 of the current configuration.
 - Share ROS 2 pose, stereo JPEG and serial MAVLink settings between manual VIO and boot.
 - View the live ROS 2 3D trajectory, stereo images, tracking status, and device CPU usage on the VIO page.
-- Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 fps, check light phase lock, or save the profile for startup.
+- Preview [simulated stereo events](#simulated-stereo-event-preview) at 50 or 210 fps.
 
 ## Requirements
 
@@ -178,17 +178,7 @@ VIO calibration must match the image orientation. The board configuration specif
 
 ### Simulated stereo event preview
 
-The new **Simulated stereo events** profile (`events50`) highlights changes in brightness.
-In Settings, choose **UVC** as the startup program and select the stereo event profile.
-
-- **Start now** switches the live stream without changing the startup profile. Once USB reconnects,
-  open the UVC stream in a camera app on your computer to see both views at 640×400 per eye and 50 fps.
-- **Save startup settings** selects this profile for the next boot. The device startup script must
-  also support `events50`.
-
-White marks areas that got brighter, black marks areas that got darker, and gray shows little or
-no change. The configurator shows whether capture is synchronized with the lighting. If the device
-cannot lock onto the flicker, the preview continues with automatic exposure.
+Choose 50 fps (auto exposure and light phase locking) or 210 fps (fixed exposure) in startup settings. Start the preview immediately or save the profile as the startup default.
 
 ## Board configuration
 

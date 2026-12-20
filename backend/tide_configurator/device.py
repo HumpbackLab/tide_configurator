@@ -273,14 +273,18 @@ class Device:
                                       lambda status: status['phase_status'] != 'measuring',
                                       timeout=85)
 
-    def uvc_events_start(self):
+    def uvc_events_start(self, profile='events50'):
+        # Only the 50 fps profile tracks lamp phase. A failed phase lock can
+        # still leave a live 50 fps stream, whereas events210 must report idle.
+        accepted = {'events50': ('locked', 'fallback', 'failed'), 'events210': ('idle',)}
+        if profile not in accepted:
+            raise ValueError('未知的双目模拟事件档位')
         with self.lock:
-            self.execute([self._uvc_script, 'apply-profile', 'events50'])
+            self.execute([self._uvc_script, 'apply-profile', profile])
             status = self._wait_for_uvc(self.uvc_phase_status,
                                         lambda item: item.get('phase_status') != 'measuring', timeout=150)
-            if (status.get('live_profile') != 'events50' or
-                    status.get('phase_status') not in ('locked', 'fallback', 'failed')):
-                raise RuntimeError('设备未确认双目模拟事件档，请检查固件版本和 UVC 日志')
+            if status.get('live_profile') != profile or status.get('phase_status') not in accepted[profile]:
+                raise RuntimeError(f'设备未确认双目模拟事件档 {profile}，请检查固件版本和 UVC 日志')
             return status
 
     def uvc_auto_start(self, phase_lock=False):
