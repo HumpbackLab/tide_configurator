@@ -110,11 +110,14 @@ The configurator subscribes directly on the computer; the device and computer mu
 and be able to discover each other. The browser receives trajectories over a local WebSocket, without
 connecting directly to ROS 2. CPU usage is read from the device's `/proc/stat` and updated once per second.
 
-When ROS 2 VIO messages are enabled, the configurator obtains both addresses from the current SSH connection,
-configures unicast DDS discovery, and forwards the host's `ROS_DOMAIN_ID` (default 0) to the device.
-No fixed IP or extra address entry is needed. The host defaults to Cyclone DDS and preserves explicit
-`RMW_IMPLEMENTATION` and `CYCLONEDDS_URI` settings. VIO continues after closing the browser;
-after reboot, the device uses its saved startup settings.
+With ROS 2 VIO messages enabled, updated stereo firmware uses multicast discovery on the USB network
+and sends poses and images over unicast. Once VIO starts at boot, subscribers can connect without
+running TideConfigurator or specifying a DDS peer IP. Match the `ROS_DOMAIN_ID` used when saving
+the settings (default 0).
+
+TideConfigurator selects the host interface from the SSH connection. It defaults to Cyclone DDS
+and preserves explicit `RMW_IMPLEMENTATION` and `CYCLONEDDS_URI` settings. On older kernels without
+IPv4 multicast, the launcher uses the saved unicast addresses. Nano continues to use unicast discovery.
 
 Use Settings to select UVC, VIO, or None for the next boot. UVC defaults
 to 640×400 at 40 fps and uses the right sensor as the sync master.

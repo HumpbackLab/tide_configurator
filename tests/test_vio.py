@@ -338,6 +338,7 @@ def test_ros_discovery_updates_after_reconnecting_to_another_device(tmp_path, mo
     monkeypatch.delenv('RMW_IMPLEMENTATION', raising=False)
     telemetry = RosTelemetry(tmp_path, lambda msg: None, lambda msg: None)
     device = MagicMock()
+    device.board.camera_count = 2
     device.ros_addresses.return_value = ('192.168.42.5', '192.168.42.99')
     def subscribe(loop):
         telemetry.ready.set()
@@ -349,7 +350,8 @@ def test_ros_discovery_updates_after_reconnecting_to_another_device(tmp_path, mo
         try:
             xml = fromstring(os.environ['CYCLONEDDS_URI'])
             assert xml.find('.//NetworkInterface').get('address') == '192.168.42.5'
-            assert xml.find('.//Peer').get('Address') == '192.168.42.99'
+            assert xml.findtext('.//AllowMulticast') == 'spdp'
+            assert xml.find('.//Peers') is None
             assert xml.find('.//ParticipantIndex').text == 'auto'
         finally:
             await telemetry.stop()
@@ -358,13 +360,24 @@ def test_ros_discovery_updates_after_reconnecting_to_another_device(tmp_path, mo
         try:
             xml = fromstring(os.environ['CYCLONEDDS_URI'])
             assert xml.find('.//NetworkInterface').get('address') == '10.0.0.2'
+            assert xml.find('.//Peers') is None
+        finally:
+            await telemetry.stop()
+        device.board.camera_count = 1
+        await telemetry.start(device)
+        try:
+            xml = fromstring(os.environ['CYCLONEDDS_URI'])
+            assert xml.findtext('.//AllowMulticast') == 'false'
             assert xml.find('.//Peer').get('Address') == '10.0.0.99'
         finally:
             await telemetry.stop()
+        device.board.camera_count = 2
+        device.ros_addresses.reset_mock()
         monkeypatch.setenv('CYCLONEDDS_URI', 'file:///custom.xml')
         await telemetry.start(device)
         try:
             assert os.environ['CYCLONEDDS_URI'] == 'file:///custom.xml'
+            device.ros_addresses.assert_not_called()
         finally:
             await telemetry.stop()
 
