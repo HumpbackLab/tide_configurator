@@ -168,6 +168,15 @@ h1 {
 .text-link:hover {
   color: var(--blue);
 }
+.language-switch {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid #c6c6c6;
+  white-space: nowrap;
+}
+.language-switch:hover {
+  border-color: currentColor;
+}
 .device-card {
   border: 1px solid var(--line);
   border-top: 3px solid var(--blue);
@@ -244,6 +253,11 @@ h1 {
     background 0.15s,
     border-color 0.15s;
   white-space: nowrap;
+}
+.button:lang(en) {
+  white-space: normal;
+  line-height: 1.35;
+  padding-block: 8px;
 }
 .primary {
   background: var(--blue);
@@ -1460,6 +1474,12 @@ footer > span:first-child {
   }
 }
 @media (max-width: 1080px) {
+  .tabs button {
+    min-width: 0;
+    padding: 0 8px;
+    flex: 1;
+    justify-content: center;
+  }
   .shell {
     padding: 0 25px;
   }
@@ -1560,7 +1580,7 @@ footer > span:first-child {
     max-width: 240px;
   }
   .topbar-right {
-    gap: 18px;
+    gap: 12px;
   }
   .service-indicator {
     font-size: 10px;
@@ -1569,11 +1589,23 @@ footer > span:first-child {
     font-size: 11px;
   }
 }
+@media (min-width: 601px) and (max-width: 720px) {
+  .topbar-right {
+    display: grid;
+    grid-template-columns: max-content max-content;
+    gap: 8px 14px;
+  }
+  .topbar-right .service-indicator {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+}
 @media (max-width: 600px) {
   .shell {
     padding: 0 16px;
   }
   .topbar {
+    gap: 8px;
     min-height: 100px;
   }
   .brand {
@@ -1596,7 +1628,13 @@ footer > span:first-child {
     font-size: 9px;
   }
   .topbar-right {
-    gap: 10px;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  .language-switch {
+    min-height: 30px;
+    padding: 0 7px;
   }
   .topbar-right .service-indicator {
     display: none;
@@ -1669,6 +1707,13 @@ footer > span:first-child {
     font-size: 11px;
     gap: 6px;
     min-height: 45px;
+  }
+  :lang(en) .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  :lang(en) .tabs button {
+    padding: 0 3px;
   }
   .tabs button svg {
     width: 15px;
@@ -1862,6 +1907,11 @@ footer > span:first-child {
     line-height: 1.7;
     text-align: right;
     max-width: 165px;
+  }
+}
+@media (max-width: 359px) {
+  .brand-mark {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,3 +1,4 @@
+import { useI18n, type I18n } from "./i18n";
 import { Rotate3D } from "lucide-react";
 import { useState } from "react";
 import { boardView, mountAxes, vehicleAxes, type Direction, type OutputFrame } from "./mountAxes";
@@ -20,16 +21,17 @@ function Arrow({ point: [x, y], color }: { point: number[]; color: string }) {
         d={`M0 -3 H${size - 10} V-7 L${size} 0 l-10 7 V3 H0 Z`} />;
 }
 
-function heading([x, y, z]: Direction) {
-  const names = [[x, "机头", "机尾"], [y, "右侧", "左侧"], [z, "下方", "上方"]] as const;
+function heading(tr: I18n["tr"], [x, y, z]: Direction) {
+  const names = [[x, tr("机头"), tr("机尾")], [y, tr("右侧"), tr("左侧")], [z, tr("下方"), tr("上方")]] as const;
   return names.filter(([v]) => Math.abs(v) > 1e-8).map(([v, pos, neg]) => v > 0 ? pos : neg).join(" · ");
 }
 
 function StereoBoard({ forward, ports }: { forward: Direction; ports: Direction }) {
+  const { tr } = useI18n();
   const { rotation, vertical } = boardView(forward, ports);
-  const caption = vertical ? "正对镜头看 · 图上方为机头" : "正对镜头看 · 图上方为机体上方";
+  const caption = vertical ? tr("正对镜头看 · 图上方为机头") : tr("正对镜头看 · 图上方为机体上方");
   return <div className="mount-board">
-    <svg viewBox="-86 -82 172 164" role="img" aria-label={`${caption}，USB 和 SD 卡槽开口朝${heading(ports)}`}>
+    <svg viewBox="-86 -82 172 164" role="img" aria-label={tr("{0}，USB 和 SD 卡槽开口朝{1}", caption, heading(tr, ports))}>
       <g transform={`rotate(${rotation})`}>
         <rect x="-72" y="-26" width="144" height="52" rx="6" fill="#147661" stroke="#0a5447" />
         {[-1, 1].map(sign => <g key={sign}>
@@ -57,12 +59,13 @@ function StereoBoard({ forward, ports }: { forward: Direction; ports: Direction 
 export function MountDiagram({ angles, frame, inverted }: {
   angles: (number | "")[]; frame: OutputFrame; inverted: boolean | null | undefined;
 }) {
+  const { tr, localizeMessage } = useI18n();
   const [view, setView] = useState(0);
   const axes = mountAxes(angles, !!inverted);
-  const vehicle = vehicleAxes(frame);
-  const title = `机体坐标系 · ${frame.toUpperCase()}`;
+  const vehicle = vehicleAxes(frame).map(axis => ({ ...axis, name: localizeMessage(axis.name) }));
+  const title = tr("机体坐标系 · {0}", frame.toUpperCase());
   return <figure className="mount-diagram">
-    <svg viewBox="-142 -116 284 232" role="img" aria-label={`${title}，${vehicle.map(a => a.name).join("，")}`}>
+    <svg viewBox="-142 -116 284 232" role="img" aria-label={tr("{0}，{1}", title, vehicle.map(a => a.name).join(tr("，")))}>
       <g transform={`matrix(-.7071 -.4082 .7071 -.4082 0 0) rotate(${view * 90})`} stroke="#99adc4">
         {[-60, -30, 0, 30, 60].map(i => <path key={i} stroke="#dce5ef" strokeWidth="1.5"
           d={`M${i} -60 v120 M-60 ${i} h120`} />)}
@@ -92,13 +95,13 @@ export function MountDiagram({ angles, frame, inverted }: {
       <div className="mount-title">
         <strong>{title}</strong>
         <button type="button" onClick={() => setView((view + 1) % 4)}>
-          <Rotate3D size={14} />切换视角
+          <Rotate3D size={14} />{tr("切换视角")}
         </button>
       </div>
       {axes ? <dl>
-        <div><dt style={{ color: lens }}>双目朝向</dt><dd>{heading(axes.forward)}</dd></div>
-        {inverted != null && <div><dt style={{ color: edge }}>USB / SD 开口</dt><dd>{heading(axes.ports)}</dd></div>}
-      </dl> : <p>先选择双目朝向，再选择 USB 和 SD 卡槽所在的长边朝向。</p>}
+        <div><dt style={{ color: lens }}>{tr("双目朝向")}</dt><dd>{heading(tr, axes.forward)}</dd></div>
+        {inverted != null && <div><dt style={{ color: edge }}>{tr("USB / SD 开口")}</dt><dd>{heading(tr, axes.ports)}</dd></div>}
+      </dl> : <p>{tr("先选择双目朝向，再选择 USB 和 SD 卡槽所在的长边朝向。")}</p>}
       {axes && inverted != null && <StereoBoard forward={axes.forward} ports={axes.ports} />}
     </figcaption>
   </figure>;
