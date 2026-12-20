@@ -562,6 +562,7 @@ function App() {
   const [vioPackage, setVioPackage] = useState<File | null>(null);
   const [vioUploadPercent, setVioUploadPercent] = useState(0);
   const [vioDraft, setVioDraft] = useState<VioOutputs | null>(null);
+  const [mountInverted, setMountInverted] = useState<boolean | null>();
   const vioSaved = useRef<VioOutputs | null>(null);
   const mountKey = `tide:vio-mount:${state.device.fingerprint ?? state.device.host}`;
   const mountNotice = "安装角或坐标系已修改，保存配置或启动 VIO 后写入设备。";
@@ -573,6 +574,16 @@ function App() {
         mount_rpy_deg: state.vio.mount_rpy_deg, mavlink: state.vio.mavlink, jpeg_quality: state.vio.jpeg_quality }
     : vioDraft;
   const rosOff = vioRunning && state.vio?.vio_output === "off";
+  useEffect(() => {
+    setMountInverted(undefined);
+    if (!connected || singleCamera || deviceReconnecting || tab !== "vio") return;
+    let active = true;
+    // SchurVINS uses the first camera's calibrated optical frame for the mount.
+    api("/camera/settings", undefined, "GET", AbortSignal.timeout(10000))
+      .then((data: CameraSettings) => { if (active) setMountInverted(data.left_inverted); })
+      .catch(() => { if (active) setMountInverted(null); });
+    return () => { active = false; };
+  }, [connected, singleCamera, deviceReconnecting, tab, mountKey]);
   useEffect(() => {
     setVioDraft(null);
     vioSaved.current = null;
@@ -1568,7 +1579,7 @@ function App() {
                 {singleCamera ? <p className="field-hint">OpenVINS 发布位姿和跟踪状态。上方校验值仅对应估计器配置，不含相机和 IMU 标定文件。</p>
                   : vioOptions ? <>
                       <p className="field-hint">手动和开机启动共用以下配置。点击「启动 VIO」也会自动保存。</p>
-                      <VioOutputFields value={vioOptions} onChange={(value) => {
+                      <VioOutputFields value={vioOptions} inverted={mountInverted} onChange={(value) => {
                         setVioDraft(value);
                         const pending = vioSaved.current && rememberMount(mountKey, vioSaved.current, value);
                         setVioMessage(pending ? mountNotice : "");

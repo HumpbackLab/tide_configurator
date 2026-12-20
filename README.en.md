@@ -136,11 +136,10 @@ Both the manual `start-vio` command and the boot `start` command use the same la
 - Turning off ROS 2 VIO messages also clears and disables stereo images. The live trajectory and image previews require ROS 2.
 - Serial MAVLink can run alone or alongside ROS 2. Deploy SchurVINS with `output_frame` support before selecting FRD or FLU.
 - ROS 2 and MAVLink share one mounting rotation and output frame. Choose FRD (forward, right, down, recommended for PX4) or FLU (forward, left, up). ROS 2 uses `odom_frd` or `odom_flu` respectively. Local X follows the horizontal projection of the first valid vehicle heading and stays fixed. The configurator preserves `/mnt/data/tide-configurator/mavlink.yaml`.
-- Enter mount angles in vehicle FRD for both output conventions. Changing the output frame flips the Y and Z axes in the diagram while keeping the stereo camera direction and mounting angles fixed. The form initially selects FLU for unconfigured devices. Choose a preset or enter all three angles before saving or starting manually.
+- The initial selection is FLU. Choose where the lenses point and which way the long edge with the USB port and SD card slot faces. Left and right refer to the vehicle's own sides. The board drawing shows the lens face. These two selections cover 24 mounting orientations. You can also enter roll, pitch and yaw in degrees. Mounting angles always use vehicle FRD and stay fixed when switching the output frame.
+- With the default image orientation and the lenses facing forward, the connector edge pointing up, right, down or left corresponds to a roll of 0°, 90°, 180° or −90° respectively. For downward-facing lenses with the connector edge toward the nose, use `[0, -90, 0]`. The configurator accounts for image inversion. After changing inversion, use a matching calibration and check the mounting directions again.
 - Saving or starting VIO writes the mounting angles and output frame to the device for future starts. The browser keeps pending edits to these fields per device across reloads and discards them if the device settings for either field change.
-- Connect U10 (`/dev/ttyS1`) and match the baud rate and system ID to PX4. Choose a mounting preset or enter the
-  stereo camera's FRD orientation relative to the vehicle FRD frame in roll, pitch and yaw degrees.
-  Use `[0, 0, 0]` for upright forward and `[0, -90, 0]` for downward with the top of the image facing forward.
+- Connect U10 (`/dev/ttyS1`) and match the baud rate and system ID to PX4.
 
 With `SCHUR_PREDICTION=0`, both outputs use the visual correction rate (approximately 20 Hz).
 MAVLink 2 `ODOMETRY` velocity fields are NaN. Every received ROS 2 pose is written with its original timestamp
