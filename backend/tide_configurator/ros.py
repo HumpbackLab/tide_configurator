@@ -8,19 +8,20 @@ from functools import partial
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 
-def dds_configuration(local_address, peer_address):
+def dds_configuration(local_address, peer_address=None):
     root = Element('CycloneDDS')
     domain = SubElement(root, 'Domain')
     general = SubElement(domain, 'General')
     interfaces = SubElement(general, 'Interfaces')
     SubElement(interfaces, 'NetworkInterface', address=local_address)
-    SubElement(general, 'AllowMulticast').text = 'false'
+    SubElement(general, 'AllowMulticast').text = 'false' if peer_address else 'spdp'
     SubElement(general, 'MaxMessageSize').text = '1400B'
     SubElement(general, 'FragmentSize').text = '1200B'
     discovery = SubElement(domain, 'Discovery')
     SubElement(discovery, 'ParticipantIndex').text = 'auto'
-    peers = SubElement(discovery, 'Peers')
-    SubElement(peers, 'Peer', Address=peer_address)
+    if peer_address:
+        peers = SubElement(discovery, 'Peers')
+        SubElement(peers, 'Peer', Address=peer_address)
     return tostring(root, encoding='unicode')
 
 
@@ -48,12 +49,13 @@ class RosTelemetry:
         if self.thread is not None:
             await self.stop()
         if device is not None:
-            local_address, peer_address = device.ros_addresses()
             os.environ.setdefault('RMW_IMPLEMENTATION', 'rmw_cyclonedds_cpp')
             uri = os.environ.get('CYCLONEDDS_URI')
             if (os.environ['RMW_IMPLEMENTATION'] == 'rmw_cyclonedds_cpp'
                     and (not uri or uri == self._automatic_dds_uri)):
-                self._automatic_dds_uri = dds_configuration(local_address, peer_address)
+                # Select the SSH interface on multi-NIC hosts. Nano still uses unicast.
+                local, peer = device.ros_addresses()
+                self._automatic_dds_uri = dds_configuration(local, peer if device.board.camera_count == 1 else None)
                 os.environ['CYCLONEDDS_URI'] = self._automatic_dds_uri
         self.error = ''
         self.stop_event.clear()

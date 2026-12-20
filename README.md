@@ -94,7 +94,9 @@ Nano 启动时由 `S93sdcard` 将 SD 卡挂载到 `/mnt/sdcard`。TideConfigurat
 
 SchurVINS 默认使用原生 ROS 2 DDS，并发布 `/tidesense/pose` 和 `/tidesense/tracking`。配置器在电脑端直接订阅；设备和电脑需要处于可相互发现的同一 ROS domain。浏览器通过本地 WebSocket 接收轨迹，不直接连接 ROS 2。CPU 百分比来自设备 `/proc/stat`，每秒更新一次。
 
-开启「ROS 2 VIO 消息」时，配置器会从当前 SSH 连接自动取得双方地址，配置 DDS 单播发现，并将电脑的 `ROS_DOMAIN_ID`（默认 0）传给设备。电脑端默认使用 Cyclone DDS，显式设置的 `RMW_IMPLEMENTATION`、`CYCLONEDDS_URI` 会保留。关闭网页后 VIO 继续运行。
+双目版开启「ROS 2 VIO 消息」后，新固件通过 USB 网卡组播发现 ROS 2 节点，位姿和图像通过单播发送。设备开机启动 VIO 后，接收端加载 ROS 2 环境即可订阅，无需运行配置器或填写 DDS 对端 IP。请保持 `ROS_DOMAIN_ID` 与保存配置时一致（默认 0）。
+
+配置器通过 SSH 连接自动选择电脑网卡，默认使用 Cyclone DDS，保留显式设置的 `RMW_IMPLEMENTATION` 和 `CYCLONEDDS_URI`。旧内核不支持 IPv4 组播时，板端沿用保存的单播地址。只更新配置器不能让旧内核支持组播。Nano 继续使用单播发现。
 
 「设置」中的开机启动选项在设备下次重启时生效。UVC 各档位均使用右目主同步。若开机后需要预览、录制或手动启动 VIO，可先点击「停止当前 UVC」并等待 USB 网卡重新连接。
 
