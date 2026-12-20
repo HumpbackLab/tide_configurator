@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, LoaderCircle, Play } from "lucide-react";
 import { displayEnvelope, exposureAverage, simulateLight, type LightModel, type LightPoint } from "./lightModel";
@@ -25,6 +26,7 @@ function Chart({ series, xmax, ymin, ymax, xlabel, windows = [], tooltip = false
   { series: { name: string; color: string; points: LightPoint[]; dots?: boolean; dashed?: boolean }[];
     xmax: number; ymin: number; ymax: number; xlabel: string;
     windows?: { start: number; end: number }[]; tooltip?: boolean }) {
+  const { tr } = useI18n();
   const [hover, setHover] = useState<LightPoint | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1000);
@@ -40,7 +42,7 @@ function Chart({ series, xmax, ymin, ymax, xlabel, windows = [], tooltip = false
   return <div className="light-chart" ref={container}>
     <div className="light-legend">{series.map(item => <span key={item.name}>
       <i style={{ background: item.color }} />{item.name}</span>)}
-      {windows.length > 0 && <span><i className="light-window-key" />曝光窗口</span>}
+      {windows.length > 0 && <span><i className="light-window-key" />{tr("曝光窗口")}</span>}
       {hover && <output>{hover.x.toFixed(3)} {xlabel.includes("ms") ? "ms" : "s"} · {hover.y.toFixed(2)}</output>}
     </div>
     <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={series.map(item => item.name).join("、")}
@@ -70,13 +72,14 @@ function Chart({ series, xmax, ymin, ymax, xlabel, windows = [], tooltip = false
       </g>)}
       {hover && <line x1={x(hover.x)} x2={x(hover.x)} y1={top} y2={h - bottom} stroke="#666" strokeDasharray="4 4" />}
       <text x={(w + left) / 2} y={h - 2} textAnchor="middle">{xlabel}</text>
-      <text x={left} y={11}>等效亮度</text>
+      <text x={left} y={11}>{tr("等效亮度")}</text>
     </svg>
   </div>;
 }
 
 function Slider({ label, value, min, max, step, unit, onChange }:
   { label: string; value: number; min: number; max: number; step: number; unit: string; onChange: (value: number) => void }) {
+  const { tr } = useI18n();
   const [draft, setDraft] = useState<string | null>(null);
   return <div className="light-slider" role="group" aria-label={label}>
     <span className="light-param-name">{label}</span>
@@ -96,7 +99,7 @@ function Slider({ label, value, min, max, step, unit, onChange }:
       onKeyDown={event => {
         if (event.key === "Enter") event.currentTarget.blur();
       }} />{unit}</span>
-    <input aria-label={`${label}滑块`} type="range" value={value} min={min} max={max} step={step}
+    <input aria-label={tr("{0}滑块", label)} type="range" value={value} min={min} max={max} step={step}
       onChange={event => onChange(Number(event.target.value))} />
     <span className="light-range"><small>{min} {unit}</small><small>{Number(max.toFixed(3))} {unit}</small></span>
   </div>;
@@ -104,6 +107,7 @@ function Slider({ label, value, min, max, step, unit, onChange }:
 
 export function LightMeter({ connected, disabled = false, host }:
   { connected: boolean; disabled?: boolean; host?: string }) {
+  const { tr, localizeMessage, language } = useI18n();
   const [status, setStatus] = useState<Status>({ state: "idle", stage: "" });
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
@@ -196,63 +200,63 @@ export function LightMeter({ connected, disabled = false, host }:
     const link = document.createElement("a"); link.href = url; link.download = `light-meter-${result.id}.csv`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  return <section className="panel light-meter-panel" aria-label="灯光测量与曝光仿真">
+  return <section className="panel light-meter-panel" aria-label={tr("灯光测量与曝光仿真")}>
     <div className="light-body">
       <div className="light-toolbar">
         <button type="button" className="button primary" disabled={!connected || disabled || running} onClick={start}>
-          {running ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />}{running ? "正在测光…" : "开始测光"}
+          {running ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />}{running ? tr("正在测光…") : tr("开始测光")}
         </button>
-        {running ? <p className="field-hint" role="status">{stages[status.stage] || "测光处理中"}</p> :
-          <p className="field-hint">{!connected ? "连接相机后即可测光。" :
-            disabled ? "请先结束预览、录制、VIO 或其他设备操作。" : "测光会短暂停止 UVC。请保持相机和灯光稳定。"}</p>}
+        {running ? <p className="field-hint" role="status">{localizeMessage(stages[status.stage]) || tr("测光处理中")}</p> :
+          <p className="field-hint">{!connected ? tr("连接相机后即可测光。") :
+            disabled ? tr("请先结束预览、录制、VIO 或其他设备操作。") : tr("测光会短暂停止 UVC。请保持相机和灯光稳定。")}</p>}
       </div>
-      {(error || status.error || pollError) && <p className="inline-error" role="alert">{error || status.error || pollError}</p>}
+      {(error || status.error || pollError) && <p className="inline-error" role="alert">{localizeMessage(error || status.error || pollError)}</p>}
       {result && prediction && chartData && <>
         <div className="light-measurement">
           <div>
-            <span>{running || status.state === "failed" ? "上次测光频率" : "灯光频率"} <strong>{result.frequency_hz.toFixed(2)} Hz</strong></span>
-            <span className="field-hint">周期 {result.period_ms.toFixed(2)} ms · {new Date(result.created).toLocaleString("zh-CN", { hour12: false })}</span>
+            <span>{running || status.state === "failed" ? tr("上次测光频率") : tr("灯光频率")} <strong>{result.frequency_hz.toFixed(2)} Hz</strong></span>
+            <span className="field-hint">{tr("周期")} {result.period_ms.toFixed(2)} ms · {new Date(result.created).toLocaleString(language, { hour12: false })}</span>
           </div>
-          <button type="button" className="light-link" onClick={download}><Download size={14} />导出 CSV</button>
+          <button type="button" className="light-link" onClick={download}><Download size={14} />{tr("导出 CSV")}</button>
         </div>
-        {result.host !== host && connected && <p className="light-notice">当前显示此前设备 {result.host} 的测量，请重新测光更新。</p>}
-        {result.restored_profile === "400p40" && <p className="light-notice">本次测光结束时，UVC 输出为 40 fps。</p>}
-        <section className="light-settings" aria-label="曝光设置">
-          <div className="light-section-heading"><h3>曝光设置</h3><span className="field-hint">仅用于仿真</span></div>
+        {result.host !== host && connected && <p className="light-notice">{tr("当前显示此前设备")} {result.host} {tr("的测量，请重新测光更新。")}</p>}
+        {result.restored_profile === "400p40" && <p className="light-notice">{tr("本次测光结束时，UVC 输出为 40 fps。")}</p>}
+        <section className="light-settings" aria-label={tr("曝光设置")}>
+          <div className="light-section-heading"><h3>{tr("曝光设置")}</h3><span className="field-hint">{tr("仅用于仿真")}</span></div>
           <div className="light-controls">
-            <Slider label="帧率" value={fps} min={1} max={240} step={.001} unit="fps" onChange={value => {
+            <Slider label={tr("帧率")} value={fps} min={1} max={240} step={.001} unit="fps" onChange={value => {
               setFps(value); setExposure(current => Math.min(current, 1000 / value));
             }} />
-            <Slider label="曝光时间" value={exposure} min={.1} max={Math.min(50, 1000 / fps)} step={.001} unit="ms" onChange={setExposure} />
+            <Slider label={tr("曝光时间")} value={exposure} min={.1} max={Math.min(50, 1000 / fps)} step={.001} unit="ms" onChange={setExposure} />
           </div>
           <div className="light-presets">
-            <button type="button" className="button light" onClick={() => preset(true)}>整周期曝光 · {result.period_ms.toFixed(2)} ms</button>
-            <button type="button" className="button light" onClick={() => preset(false)}>同步短曝光 · 1 ms</button>
+            <button type="button" className="button light" onClick={() => preset(true)}>{tr("整周期曝光 ·")} {result.period_ms.toFixed(2)} ms</button>
+            <button type="button" className="button light" onClick={() => preset(false)}>{tr("同步短曝光 · 1 ms")}</button>
           </div>
           <details className="light-details light-phase-settings">
-            <summary>调整曝光相位</summary>
-            <Slider label="曝光中心相位" value={phase} min={0} max={360} step={.1} unit="°" onChange={setPhase} />
+            <summary>{tr("调整曝光相位")}</summary>
+            <Slider label={tr("曝光中心相位")} value={phase} min={0} max={360} step={.1} unit="°" onChange={setPhase} />
           </details>
         </section>
         <section className="light-prediction" aria-labelledby="light-prediction-title">
           <div className="light-prediction-heading">
-            <div><h3 id="light-prediction-title">预测逐帧亮度</h3><p className="field-hint">曲线越平，帧间亮度越稳定。</p></div>
-            <Slider label="观察时长" value={seconds} min={1} max={60} step={.5} unit="s" onChange={setSeconds} />
+            <div><h3 id="light-prediction-title">{tr("预测逐帧亮度")}</h3><p className="field-hint">{tr("曲线越平，帧间亮度越稳定。")}</p></div>
+            <Slider label={tr("观察时长")} value={seconds} min={1} max={60} step={.5} unit="s" onChange={setSeconds} />
           </div>
           <div className={`light-verdict ${prediction.peakToPeakPercent < 2 ? "stable" : "variable"}`}>
-            <strong>{prediction.peakToPeakPercent < 2 ? "亮度较稳定" : "亮度有波动"}</strong>
-            <span>波动幅度 <b>{prediction.peakToPeakPercent.toFixed(2)}%</b></span>
+            <strong>{prediction.peakToPeakPercent < 2 ? tr("亮度较稳定") : tr("亮度有波动")}</strong>
+            <span>{tr("波动幅度")} <b>{prediction.peakToPeakPercent.toFixed(2)}%</b></span>
           </div>
-          <Chart series={[{ name: "预测亮度", color: GREEN, points: prediction.points,
-            dots: prediction.points.length < 90 }]} xmax={seconds} ymin={chartData.ymin} ymax={chartData.ymax} xlabel="时间（s）" tooltip />
+          <Chart series={[{ name: tr("预测亮度"), color: GREEN, points: prediction.points,
+            dots: prediction.points.length < 90 }]} xmax={seconds} ymin={chartData.ymin} ymax={chartData.ymax} xlabel={tr("时间（s）")} tooltip />
         </section>
         <details className="light-details light-waveform">
-          <summary>查看实测波形与曝光窗口</summary>
-          <p className="field-hint">显示前 80 ms。{result.missing_edges > 0 && ` 采样中有 ${result.missing_edges} 个同步缺口。`}</p>
-          <Chart series={[{ name: "实测亮度", color: BLUE, points: chartData.raw, dots: true },
-            { name: "灯光拟合", color: ORANGE, points: chartData.fitted },
-            { name: "预测帧亮度", color: GREEN, points: chartData.predicted, dots: true }]}
-            xmax={80} ymin={chartData.ymin} ymax={chartData.ymax} xlabel="时间（ms）" windows={chartData.windows} tooltip />
+          <summary>{tr("查看实测波形与曝光窗口")}</summary>
+          <p className="field-hint">{tr("显示前 80 ms。")}{result.missing_edges > 0 && tr(" 采样中有 {0} 个同步缺口。", result.missing_edges)}</p>
+          <Chart series={[{ name: tr("实测亮度"), color: BLUE, points: chartData.raw, dots: true },
+            { name: tr("灯光拟合"), color: ORANGE, points: chartData.fitted },
+            { name: tr("预测帧亮度"), color: GREEN, points: chartData.predicted, dots: true }]}
+            xmax={80} ymin={chartData.ymin} ymax={chartData.ymax} xlabel={tr("时间（ms）")} windows={chartData.windows} tooltip />
         </details>
       </>}
     </div>

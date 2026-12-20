@@ -1,6 +1,8 @@
+import { useI18n } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 
 export function VioImages() {
+  const { tr } = useI18n();
   const panel = useRef<HTMLDivElement>(null);
   const [live, setLive] = useState([false, false]);
 
@@ -63,10 +65,10 @@ export function VioImages() {
   }, []);
 
   return <div className="vio-images" ref={panel} hidden={!live.some(Boolean)}>
-    {["左目", "右目"].map((name, camera) => <div className="camera-view" key={name}>
+    {[tr("左目"), tr("右目")].map((name, camera) => <div className="camera-view" key={camera}>
       <div className="camera-label">CAM {camera}<span className="camera-name">{name}</span></div>
-      <img alt={`VIO ${name}实时画面`} hidden={!live[camera]} />
-      {!live[camera] && <div className="camera-empty"><p>等待{name}画面</p></div>}
+      <img alt={tr("VIO {0}实时画面", name)} hidden={!live[camera]} />
+      {!live[camera] && <div className="camera-empty"><p>{tr("等待")}{name}{tr("画面")}</p></div>}
     </div>)}
   </div>;
 }

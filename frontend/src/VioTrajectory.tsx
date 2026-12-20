@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { VioImages } from "./VioImages";
 import * as THREE from "three";
@@ -26,6 +27,7 @@ export function VioTrajectory({ cpuPercent, rosError, showImages }: {
   rosError?: string;
   showImages: boolean;
 }) {
+  const { tr, localizeMessage } = useI18n();
   const host = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [following, setFollowing] = useState(true);
@@ -205,38 +207,38 @@ export function VioTrajectory({ cpuPercent, rosError, showImages }: {
     };
   }, []);
 
-  const status = !connected ? "连接可视化服务中" : tracking && !stale ? "跟踪中" : points ? "跟踪中断" : "等待位姿";
+  const status = !connected ? tr("连接可视化服务中") : tracking && !stale ? tr("跟踪中") : points ? tr("跟踪中断") : tr("等待位姿");
   return <section className="panel vio-trajectory-panel">
     <div className="panel-heading">
-      <div><p className="eyebrow">LIVE TRAJECTORY</p><h3>VIO 轨迹</h3></div>
+      <div><p className="eyebrow">LIVE TRAJECTORY</p><h3>{tr("VIO 轨迹")}</h3></div>
       <span className={`badge ${tracking && !stale ? "good" : "neutral"}`}>{status}</span>
     </div>
     <div className="vio-live">
       <div className="vio-trajectory-stage" ref={host}>
         <div className="vio-trajectory-overlay">
-          <span>设备 CPU <strong>{cpuPercent == null ? "—" : `${cpuPercent.toFixed(1)}%`}</strong></span>
-          <span>轨迹点 <strong>{points}</strong></span>
-          <span>坐标系 <strong>{frame || "—"}</strong></span>
+          <span>{tr("设备 CPU")} <strong>{cpuPercent == null ? "—" : `${cpuPercent.toFixed(1)}%`}</strong></span>
+          <span>{tr("轨迹点")} <strong>{points}</strong></span>
+          <span>{tr("坐标系")} <strong>{frame || "—"}</strong></span>
         </div>
         <div className="vio-pose-readout">
-          <span>位置 · m</span>
+          <span>{tr("位置 · m")}</span>
           <div>{["X", "Y", "Z"].map((axis, index) => <label key={axis}>{axis}<strong>{pose ? pose.position[index].toFixed(3) : "—"}</strong></label>)}</div>
-          <span>姿态 · ° · ZYX</span>
+          <span>{tr("姿态 · ° · ZYX")}</span>
           <div>{["Roll", "Pitch", "Yaw"].map((axis, index) => <label key={axis}>{axis}<strong>{pose ? pose.rpy[index].toFixed(1) : "—"}</strong></label>)}</div>
         </div>
       </div>
       {showImages && <VioImages />}
     </div>
     <div className="vio-trajectory-footer">
-      <span>拖动旋转 · 滚轮缩放 · 右键平移</span>
+      <span>{tr("拖动旋转 · 滚轮缩放 · 右键平移")}</span>
       <div className="vio-trajectory-actions">
-        {points > 0 && <a className="button light" href="/api/vio/trajectory/download">下载完整轨迹</a>}
+        {points > 0 && <a className="button light" href="/api/vio/trajectory/download">{tr("下载完整轨迹")}</a>}
         <button className="button light" onClick={() => {
           follow.current = !follow.current;
           setFollowing(follow.current);
-        }}>{following ? "关闭跟随" : "跟随设备"}</button>
+        }}>{following ? tr("关闭跟随") : tr("跟随设备")}</button>
       </div>
     </div>
-    {rosError && <p className="vio-trajectory-error inline-error">{rosError}</p>}
+    {rosError && <p className="vio-trajectory-error inline-error">{localizeMessage(rosError)}</p>}
   </section>;
 }

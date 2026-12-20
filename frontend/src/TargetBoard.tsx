@@ -1,3 +1,4 @@
+import { useI18n } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 
 export type TargetSpec = {
@@ -20,6 +21,7 @@ export function TargetBoard({
   recording: boolean;
   onScale: (pixels: number) => void;
 }) {
+  const { tr } = useI18n();
   const image = useRef<HTMLImageElement>(null);
   const report = useRef(onScale);
   report.current = onScale;
@@ -59,19 +61,19 @@ export function TargetBoard({
           src="/api/target.svg"
           width={spec.view_width}
           height={spec.view_height}
-          alt={`${spec.cols} 列 ${spec.rows} 行 AprilGrid 标定板，测量左右最外侧黑色小方块的外缘跨度`}
+          alt={tr("{0} 列 {1} 行 AprilGrid 标定板，测量左右最外侧黑色小方块的外缘跨度", spec.cols, spec.rows)}
           draggable={false}
         />
         <svg
           className="target-dimension"
           viewBox={`0 0 ${spec.view_width} 44`}
-          aria-label="测量左端黑色小方块左外缘到右端黑色小方块右外缘的水平距离"
+          aria-label={tr("测量左端黑色小方块左外缘到右端黑色小方块右外缘的水平距离")}
         >
           <path
             d={`M${spec.span_start} 0v23m0 -8H${spec.span_end}m0 -15v23 M${spec.span_start + 8} 11l-8 4 8 4 M${spec.span_end - 8} 11l8 4 -8 4`}
           />
           <text x={spec.view_width / 2} y="37" textAnchor="middle">
-            左外缘 ← 实测跨度 → 右外缘
+            {tr("左外缘 ← 实测跨度 → 右外缘")}
           </text>
         </svg>
       </div>

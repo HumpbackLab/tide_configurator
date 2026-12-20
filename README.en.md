@@ -47,6 +47,8 @@ New host keys are saved automatically; connections are rejected if a cached key 
 The legacy `data/known_hosts` file is no longer read. After confirming that reflashing or replacing
 the device changed its key, run `ssh-keygen -R 192.168.123.99` to remove the old entry, then reconnect.
 
+On startup, the interface uses the browser’s preferred language. Chinese locales use Simplified Chinese. All other locales, including unknown ones, use English. Select **中文** or **English** in the upper right to switch languages while keeping your connection and form entries. Reloading the page restores the browser language preference.
+
 Open <http://127.0.0.1:8765>, select the board type, and enter the device's SSH address and credentials.
 Node.js is only used to build the frontend. A frontend build is optional when using the frontend
 development server or running only the API. Before running calibration for the first time, run:
