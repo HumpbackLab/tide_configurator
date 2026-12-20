@@ -1,5 +1,5 @@
 import { MountDiagram } from "./MountDiagram";
-import type { OutputFrame } from "./mountAxes";
+import { directionName, mountAxes, mountChoices, views, type OutputFrame } from "./mountAxes";
 
 export const VIO_IMAGE_QUALITY = 49;
 
@@ -27,11 +27,20 @@ function OutputSwitch({ label, hint, checked, disabled, onChange }: {
   </label>;
 }
 
-export function VioOutputFields({ value, disabled, onChange }: {
-  value: VioOutputs; disabled: boolean; onChange: (options: VioOutputs) => void;
+export function VioOutputFields({ value, inverted, disabled, onChange }: {
+  value: VioOutputs; inverted: boolean | null | undefined; disabled: boolean; onChange: (options: VioOutputs) => void;
 }) {
   const { vio_output, mavlink, output_frame } = value;
   const mount = value.mount_rpy_deg ?? ["", "", ""];
+  const axes = mountAxes(mount, !!inverted);
+  const facing = axes ? directionName(axes.forward) : "";
+  const ports = axes ? directionName(axes.ports) : "";
+  const choices = mountChoices(facing, !!inverted);
+  function selectMount(direction: string, edge: string) {
+    const options = mountChoices(direction, !!inverted);
+    const choice = options.find(o => o.name === edge) ?? options[0];
+    if (choice) onChange({ ...value, mount_rpy_deg: choice.angles });
+  }
   const ros = vio_output !== "off";
   function updateSerial(patch: Partial<Mavlink>) {
     if (mavlink) onChange({ ...value, mavlink: { ...mavlink, ...patch } });
@@ -76,14 +85,25 @@ export function VioOutputFields({ value, disabled, onChange }: {
       </div>
     </div>}
     {output_frame && <div className="vio-serial">
-      <p className="mount-explanation">安装角统一按机体前、右、下填写。切换输出坐标系时无需更改。</p>
-      <div className="vio-serial-presets">
-        <span>双目安装角度（°）</span>
-        {!disabled && <>
-          <button type="button" onClick={() => onChange({ ...value, mount_rpy_deg: [0, 0, 0] })}>前视正立</button>
-          <button type="button" onClick={() => onChange({ ...value, mount_rpy_deg: [0, -90, 0] })}>下视，图像上方朝机头</button>
-        </>}
-      </div>
+      {inverted == null ? <p className="mount-explanation">
+        {inverted === null ? "无法读取相机倒置设置，请手动填写安装角。" : "正在读取相机方向…"}
+      </p> : <div className="vio-serial-row">
+        <label className="field">
+          <span>双目朝向</span>
+          <select disabled={disabled} value={facing} onChange={e => selectMount(e.target.value, ports)}>
+            {!facing && <option value="" disabled>{axes ? "自定义" : "请选择"}</option>}
+            {views.map(v => <option key={v.name}>{v.name}</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span>USB / SD 开口朝向</span>
+          <select disabled={disabled || !facing} value={facing && ports} onChange={e => selectMount(facing, e.target.value)}>
+            {(!ports || !facing) && <option value="" disabled>{axes ? "自定义" : "请先选择双目朝向"}</option>}
+            {choices.map(c => <option key={c.name}>{c.name}</option>)}
+          </select>
+        </label>
+      </div>}
+      <p className="mount-explanation">左右以机体自身为准。安装角（°）可手动填写，统一按 FRD 计算。</p>
       <div className="vio-serial-row">
         {["Roll", "Pitch", "Yaw"].map((axis, i) => <label className="field" key={axis}>
           <span>{axis}</span>
@@ -95,7 +115,7 @@ export function VioOutputFields({ value, disabled, onChange }: {
             }} />
         </label>)}
       </div>
-      <MountDiagram angles={mount} frame={output_frame} />
+      <MountDiagram angles={mount} frame={output_frame} inverted={inverted} />
     </div>}
     {!ros && <p className="field-hint">{mavlink
       ? "仅通过串口输出，网页不显示实时轨迹和图像。"
