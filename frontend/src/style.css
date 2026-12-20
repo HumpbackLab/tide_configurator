@@ -397,22 +397,75 @@ h1 {
   padding: 16px 22px;
   border-top: 1px solid var(--line);
 }
-.vio-image-toggle {
+.vio-outputs, .vio-serial {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.vio-paths ~ .vio-outputs { margin-top: 16px; }
+.vio-output-switches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px;
+}
+.vio-serial-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.vio-serial-row .field { margin: 0; min-width: 0; }
+.mount-explanation { color: #525252; font-size: 12px; line-height: 1.7; }
+.vio-serial-presets {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #525252;
+  font-size: 11px;
+}
+.vio-serial-presets button, .mount-diagram button {
+  background: transparent;
+  border: none;
+  padding: 4px;
+  color: var(--blue);
+}
+.mount-diagram button { display: flex; align-items: center; gap: 5px; margin: 8px 0 0 -4px; }
+.vio-serial-presets button:hover, .mount-diagram button:hover { text-decoration: underline; }
+.mount-diagram {
+  margin: 0;
+  border: 1px solid #dce5ef;
+  background: #f6f9fd;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-evenly;
+  color: #354a65;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.mount-diagram > svg { width: min(100%, 260px); }
+.mount-diagram figcaption { flex: 1 1 156px; max-width: 290px; padding: 12px 16px; }
+.mount-diagram dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); }
+.mount-diagram dt { margin-top: 8px; font-weight: 600; }
+.mount-diagram dt::before { content: "➜"; margin-right: 6px; }
+.mount-diagram dd { margin: 0; }
+.mount-diagram p { margin-top: 6px; }
+.vio-output-toggle {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  flex: 1 1 190px;
-  min-height: 42px;
+  min-height: 50px;
   padding: 6px 11px;
   border: 1px solid var(--line);
   background: #fafafa;
   cursor: pointer;
 }
-.vio-image-toggle.disabled {
+.vio-output-toggle.disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
-.vio-image-toggle input {
+.vio-output-toggle input {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -438,27 +491,27 @@ h1 {
   background: #fff;
   transition: transform 0.15s;
 }
-.vio-image-toggle input:checked + .vio-switch {
+.vio-output-toggle input:checked + .vio-switch {
   background: var(--blue);
 }
-.vio-image-toggle input:checked + .vio-switch::after {
+.vio-output-toggle input:checked + .vio-switch::after {
   transform: translateX(14px);
 }
-.vio-image-toggle input:focus-visible + .vio-switch {
+.vio-output-toggle input:focus-visible + .vio-switch {
   outline: 2px solid #a6c8ff;
   outline-offset: 2px;
 }
-.vio-image-toggle-copy {
+.vio-output-toggle-copy {
   display: grid;
   gap: 2px;
   min-width: 0;
 }
-.vio-image-toggle-copy strong {
+.vio-output-toggle-copy strong {
   color: var(--ink);
   font-size: 11px;
   font-weight: 500;
 }
-.vio-image-toggle-copy small {
+.vio-output-toggle-copy small {
   color: #8d8d8d;
   font-size: 9px;
 }

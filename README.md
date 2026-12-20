@@ -12,7 +12,7 @@ TideConfigurator 是运行在电脑上的 TideSense 配置工具。SG2002 双目
 - 在网页显示 AprilGrid 标定板，使用实测尺寸标定广角或鱼眼镜头及 IMU。
 - 查看标定结果，下载报告和 `schurvins.yaml`，或直接将配置应用到设备。
 - 上传 SchurVINS 发布包，启动、停止 VIO，并查看当前配置的 SHA-256。
-- 启动 VIO 时可同时发布左右目 JPEG 压缩图像，默认质量 49，可在启动按钮旁关闭。
+- 手动启动和开机启动共用一份 VIO 输出配置，可选择发送 ROS 2 位姿、双目 JPEG 图像和串口 MAVLink。
 - 在 VIO 页面查看 ROS 2 实时三维轨迹、双目画面、跟踪状态和设备 CPU 占用率。
 - 在「设置」选择开机启动 UVC、VIO 或 None，并保存到设备。默认启动 640×400 @40 fps 的 UVC。
 - 一键启动 50 fps [双目模拟事件预览](#双目模拟事件预览)，查看灯光锁相状态，或将事件档设为开机默认档位。
@@ -94,15 +94,26 @@ Nano 启动时由 `S93sdcard` 将 SD 卡挂载到 `/mnt/sdcard`。TideConfigurat
 
 SchurVINS 默认使用原生 ROS 2 DDS，并发布 `/tidesense/pose` 和 `/tidesense/tracking`。配置器在电脑端直接订阅；设备和电脑需要处于可相互发现的同一 ROS domain。浏览器通过本地 WebSocket 接收轨迹，不直接连接 ROS 2。CPU 百分比来自设备 `/proc/stat`，每秒更新一次。
 
-通过配置器启动 VIO 时，会从当前 SSH 连接自动取得双方地址，配置 DDS 单播发现，并将电脑的 `ROS_DOMAIN_ID`（默认 0）传给设备。电脑端默认使用 Cyclone DDS，显式设置的 `RMW_IMPLEMENTATION`、`CYCLONEDDS_URI` 会保留。关闭网页后 VIO 继续运行。
+开启「ROS 2 VIO 消息」时，配置器会从当前 SSH 连接自动取得双方地址，配置 DDS 单播发现，并将电脑的 `ROS_DOMAIN_ID`（默认 0）传给设备。电脑端默认使用 Cyclone DDS，显式设置的 `RMW_IMPLEMENTATION`、`CYCLONEDDS_URI` 会保留。关闭网页后 VIO 继续运行。
 
-「设置」中的开机启动选项在设备下次重启时生效。UVC 各档位均使用右目主同步。VIO 可只发位姿，也可同时发布双目 JPEG。若开机后需要预览、录制或手动启动 VIO，可先点击「停止当前 UVC」并等待 USB 网卡重新连接。
+「设置」中的开机启动选项在设备下次重启时生效。UVC 各档位均使用右目主同步。若开机后需要预览、录制或手动启动 VIO，可先点击「停止当前 UVC」并等待 USB 网卡重新连接。
 
 「设置」页的「重启设备」会重启当前连接的设备。配置器会等待设备重新上线并自动重连。
 
-配置器将 `SCHUR_PREDICTION=0` 传给 SchurVINS，使 ROS 2 只发布视觉校正频率的位姿（约 20 Hz）。每条收到的 ROS 2 位姿都按原时间戳写入电脑端 `data/vio-trajectories/<会话 ID>.jsonl`，不限制点数；VIO 页面可下载当前会话的完整记录。网页轨迹按块增量绘制，保留全部收到的点，并显示位置 XYZ（米）及四元数换算的 ZYX 欧拉角 Roll/Pitch/Yaw（度）。板端 `poses.csv` 仍保存估计器输出的视觉校正位姿；电脑端 JSONL 记录 ROS 2 实际收到的消息。
+在「VIO 部署」选择输出，点击「保存 VIO 配置」即可写入设备，无需启动。点击「启动 VIO」会先保存再启动。「设置 → 开机启动」只需选择 VIO。手动和开机启动都读取设备的 `/mnt/data/tide-configurator/startup.conf`，沿用已有的开机输出设置。未配置时默认只发 ROS 2 位姿和跟踪状态。
 
-VIO 页面启动按钮旁的“发送双目图像”开关默认开启。开启时配置器向设备传入 `SCHUR_JPEG_QUALITY=49`，并发布 `/tidesense/cam0/image_raw/compressed` 和 `/tidesense/cam1/image_raw/compressed` 两路 JPEG `CompressedImage`；关闭时只发布位姿和跟踪状态。默认使用 49 而不是 50，因为 SG2002 编码器把 50 保留为自定义量化表。JPEG 发布没有主动限速或丢帧队列，慢订阅者会对采集和 VIO 形成背压。
+双目版需要配套的板端 `/etc/init.d/S99z_tidesense_startup` 和 `/usr/bin/start-vio.sh`。前者在手动启动时执行 `start-vio`，开机时执行 `start`，两者均使用后者启动 SchurVINS。
+
+- 「ROS 2 VIO 消息」发布位姿和跟踪状态。关闭后自动取消并禁用「ROS 2 双目图像」，网页不再显示实时轨迹和图像。
+- 「串口 MAVLink」可以单独开启，也可与 ROS 2 同时开启。选择 FRD 或 FLU 前，请先部署支持 `output_frame` 的新版 SchurVINS。
+- 「输出坐标系」和安装角度同时作用于 ROS 2 和 MAVLink。选择 FRD（前、右、下，接 PX4 推荐）或 FLU（前、左、上），ROS 2 的 `frame_id` 分别为 `odom_frd` 和 `odom_flu`。局部 X 轴固定在启动后首个有效机头方向的水平投影上。配置器不会改写设备的 `/mnt/data/tide-configurator/mavlink.yaml`。
+- 设备尚未配置坐标系时，页面预选 FLU。首次保存或手动启动前，按实际安装方向选择预设或填完三个角度。安装角统一按机体 FRD 填写，切换输出坐标系时示意图的 Y、Z 轴随之变化，双目朝向和安装角保持不变。
+- 保存或启动后，安装角和坐标系会写入设备，后续启动自动沿用。浏览器按设备暂存未提交的安装角和坐标系，刷新页面后可继续编辑。如果设备上的安装角或坐标系已经改变，页面优先读取设备设置。
+- 串口使用 U10（`/dev/ttyS1`），波特率和系统 ID 需与 PX4 一致。选择安装预设或填写双目相机 FRD 坐标系相对机体 FRD 的 Roll、Pitch、Yaw（度）。前视正立为 `[0, 0, 0]`，下视且图像上方朝机头为 `[0, -90, 0]`。
+
+配置器将 `SCHUR_PREDICTION=0` 传给 SchurVINS，两路位姿均按视觉校正频率输出（约 20 Hz），MAVLink 2 `ODOMETRY` 的速度字段为 NaN。每条收到的 ROS 2 位姿都按原时间戳写入电脑端 `data/vio-trajectories/<会话 ID>.jsonl`，不限制点数；VIO 页面可下载当前会话的完整记录。网页轨迹按块增量绘制，保留全部收到的点，并显示位置 XYZ（米）及四元数换算的 ZYX 欧拉角 Roll/Pitch/Yaw（度）。手动启动时，板端 `poses.csv` 仍保存估计器输出的视觉校正位姿；电脑端 JSONL 记录 ROS 2 实际收到的消息。
+
+开启「ROS 2 双目图像」时，配置器向设备传入 `SCHUR_JPEG_QUALITY=49`，并发布 `/tidesense/cam0/image_raw/compressed` 和 `/tidesense/cam1/image_raw/compressed` 两路 JPEG `CompressedImage`。默认使用 49 而不是 50，因为 SG2002 编码器把 50 保留为自定义量化表。JPEG 发布没有主动限速或丢帧队列，慢订阅者会对采集和 VIO 形成背压。
 
 电脑端的 ROS 2 环境需包含 `sensor_msgs` 才能预览图像。打开「VIO 部署」页后，收到图像时会自动在轨迹旁显示左右目。每路只预览最新一帧，连续 2 秒没有新帧就清除该路画面。两路都没有图像时，轨迹恢复全宽。离开此页会取消图像订阅，轨迹仍会继续记录。
 

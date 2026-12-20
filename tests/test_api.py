@@ -61,17 +61,17 @@ def test_startup_settings_read_and_save_on_device(tmp_path, monkeypatch):
         current = dict(program='uvc', uvc_profile='400p40', vio_output='pose', uvc_state='active')
         device._startup = MagicMock(side_effect=[
             json.dumps(current),
-            json.dumps(dict(current, program='vio', vio_output='pose_images')),
+            json.dumps(dict(current, program='vio')),
             '',
         ])
         assert client.get('/api/startup/settings').json() == current
         bad = client.post('/api/startup/settings', json=dict(program='bad', uvc_profile='400p40', vio_output='pose'))
         assert bad.status_code == 422
         response = client.post('/api/startup/settings',
-                               json=dict(program='vio', uvc_profile='400p40', vio_output='pose_images'))
+                               json=dict(program='vio', uvc_profile='400p40'))
         assert response.status_code == 200
-        device._startup.assert_called_with('configure', 'vio', '400p40', 'pose_images',
-                                           '192.168.123.99', '192.168.123.23', '24')
+        assert response.json()['vio_output'] == 'pose'
+        device._startup.assert_called_with('configure', 'vio', '400p40')
         assert client.post('/api/startup/uvc/stop').json() == {'ok': True}
         device._startup.assert_called_with('stop-uvc')
 
@@ -117,7 +117,7 @@ def test_uvc_phase_profile_can_be_saved_and_started_separately(tmp_path):
         device.vio_status = MagicMock(return_value={'state': 'running'})
         options = dict(program='uvc', uvc_profile='400p50-lock', vio_output='pose')
         assert client.post('/api/startup/settings', json=options).json() == current
-        device.startup_settings_save.assert_called_once_with('uvc', '400p50-lock', 'pose')
+        device.startup_settings_save.assert_called_once_with('uvc', '400p50-lock')
         assert client.get(path).json() == {'live_profile': '400p40', 'phase_status': 'idle'}
         assert client.post(path).status_code == 400
         device.uvc_phase_start.assert_not_called()
@@ -148,7 +148,7 @@ def test_events50_save_and_start_are_independent(tmp_path):
         device._wait_for_uvc = MagicMock(return_value=status)
         assert client.post(path).json() == status
         device.execute.assert_called_once_with([device._uvc_script, 'apply-profile', 'events50'])
-        device.startup_settings_save.assert_called_once_with('uvc', 'events50', 'pose')
+        device.startup_settings_save.assert_called_once_with('uvc', 'events50')
         assert client.post('/api/startup/uvc/apply/400p40').status_code in (404, 405)
 
 

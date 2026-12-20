@@ -11,14 +11,14 @@ import stat
 import tempfile
 import uuid
 import time
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 import yaml
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, SecretStr, StrictBool
+from pydantic import BaseModel, Field, SecretStr, StrictBool, model_validator
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -59,15 +59,59 @@ class CameraSettings(BaseModel):
     right_inverted: StrictBool | None = None
 
 
+MountAngle = Annotated[float, Field(ge=-180, le=180, strict=True)]
+
+
+class MavlinkSettings(BaseModel):
+    baud: Literal[115200, 230400, 460800, 921600] = 115200
+    system_id: int = Field(default=1, ge=1, le=255, strict=True)
+
+
 class StartupSettings(BaseModel):
     program: Literal['uvc', 'vio', 'none']
     uvc_profile: Literal['events50', '800p60', '400p40', '400p50-ae', '400p50-ae-lock', '400p50-lock', '480p180', '400p210']
-    vio_output: Literal['pose', 'pose_images']
 
 
 class VioStart(BaseModel):
-    images: bool = False
+    ros: StrictBool = True
+    images: StrictBool = False
+    output_frame: Literal['frd', 'flu'] | None = None
+    mount_rpy_deg: tuple[MountAngle, MountAngle, MountAngle] | None = None
+    mavlink: MavlinkSettings | None = None
     jpeg_quality: int = Field(default=49, ge=1, le=99)
+
+    @model_validator(mode='before')
+    @classmethod
+    def legacy_mount(cls, data):
+        # Earlier clients put the mounting angles inside the serial settings.
+        if not isinstance(data, dict) or not isinstance(data.get('mavlink'), dict):
+            return data
+        serial = dict(data['mavlink'])
+        enabled = serial.pop('enabled', True)
+        if type(enabled) is not bool:
+            raise ValueError('串口开关必须为布尔值')
+        if 'mount_rpy_deg' in serial:
+            angles = serial.pop('mount_rpy_deg')
+            if 'mount_rpy_deg' in data and data['mount_rpy_deg'] != angles:
+                raise ValueError('安装角度冲突')
+            data = dict(data, output_frame=data.get('output_frame', 'frd'), mount_rpy_deg=angles)
+        return dict(data, mavlink=serial if enabled else None)
+
+    @model_validator(mode='after')
+    def validate_frame(self):
+        if self.output_frame is None:
+            if self.mavlink or self.mount_rpy_deg is not None:
+                raise ValueError('请选择 FRD 或 FLU 输出坐标系')
+        elif self.mount_rpy_deg is None:
+            raise ValueError('请选择安装方向或填写安装角度')
+        return self
+
+    def output_options(self):
+        if self.images and not self.ros:
+            raise ValueError('发送 ROS 2 图像需要先开启 ROS 2 VIO 消息')
+        return dict(ros=self.ros, jpeg_quality=self.jpeg_quality if self.images else 0,
+                    output_frame=self.output_frame, mount_rpy_deg=self.mount_rpy_deg,
+                    mavlink=self.mavlink.model_dump() if self.mavlink else None)
 
 
 class Start(BaseModel):
@@ -547,8 +591,13 @@ def create_app(workspace=None):
     async def boards():
         return [board.public() for board in list_boards()]
 
-    async def start_ros(service):
+    async def configure_ros(service, enabled):
         service.ros_error = ''
+        if not enabled:
+            await service.ros.stop()
+            service.ros.error = ''
+            service.on_tracking(False)
+            return
         try:
             await service.ros.start(service.device)
         except (OSError, RuntimeError) as exc:
@@ -560,7 +609,7 @@ def create_app(workspace=None):
         except (OSError, RuntimeError) + paramiko_error_types():
             service.vio = {'state': 'unknown'}
         if service.vio['state'] in ('running', 'external'):
-            await start_ros(service)
+            await configure_ros(service, service.vio.get('vio_output') != 'off')
 
     @app.post('/api/device/connect')
     async def connect(body: Connect, request: Request):
@@ -651,7 +700,7 @@ def create_app(workspace=None):
             if not service.device.info.get('connected'):
                 raise ValueError('请先连接设备')
             return await asyncio.to_thread(service.device.startup_settings_save,
-                                           body.program, body.uvc_profile, body.vio_output)
+                                           body.program, body.uvc_profile)
 
     @asynccontextmanager
     async def device_reconnect(service):
@@ -792,30 +841,49 @@ def create_app(workspace=None):
             return service.vio
         status = await asyncio.to_thread(service.device.vio_status)
         # VIO may have been started outside the configurator after SSH connected.
-        was_active = service.vio['state'] in ('running', 'external')
+        previous = service.vio
         service.vio = status
-        if not was_active and status['state'] in ('running', 'external') and not service.ros.running:
-            await start_ros(service)
+        if status['state'] in ('running', 'external') and (
+                previous['state'] not in ('running', 'external') or
+                previous.get('pid') != status.get('pid') or
+                previous.get('vio_output') != status.get('vio_output')):
+            await configure_ros(service, status.get('vio_output') != 'off')
         return service.vio
+
+    @app.post('/api/vio/settings')
+    async def vio_settings_save(body: VioStart, request: Request):
+        service = request.app.state.console
+        async with service.operation:
+            if not service.device.info.get('connected'):
+                raise ValueError('请先连接设备')
+            return await asyncio.to_thread(service.device.vio_settings_save, **body.output_options())
 
     @app.post('/api/vio/start')
     async def vio_start(request: Request, body: VioStart | None = None):
         service = request.app.state.console
-        jpeg_quality = body.jpeg_quality if body is not None and body.images else 0
         async with service.operation:
             service.allan.require_idle()
             service.device.require_vio()
-            if jpeg_quality and service.device.board.camera_count == 1:
-                raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
             if service.active or service.transfer_tasks:
                 raise ValueError('请先停止录制并等待数据取回完成')
-            await start_ros(service)
+            options = None
+            if service.device.board.camera_count == 1:
+                if body and (body.images or not body.ros or body.output_frame is not None):
+                    raise ValueError('Nano 的 OpenVINS 支持位姿和跟踪状态输出')
+                ros = True
+            elif body and body.model_fields_set:
+                options = body.output_options()
+                ros = body.ros
+            else:
+                saved = await asyncio.to_thread(service.device.startup_settings)
+                ros = saved['vio_output'] != 'off'
+            await configure_ros(service, ros)
             try:
                 await service.stop_poller()
                 await asyncio.to_thread(service.device.close_session)
                 service.recorder = service.frame = None
                 service.reset_trajectory()
-                service.vio = await asyncio.to_thread(service.device.vio_start, jpeg_quality)
+                service.vio = await asyncio.to_thread(service.device.vio_start, options)
             except Exception:
                 await service.ros.stop()
                 raise

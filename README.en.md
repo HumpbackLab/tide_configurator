@@ -14,7 +14,7 @@ TideSense Nano (Hi3516CV610) supports monocular preview, camera and IMU recordin
 - Display an AprilGrid calibration target in the browser and use its measured dimensions to calibrate wide-angle or fisheye cameras and the IMU.
 - Inspect calibration results, download reports and `schurvins.yaml`, or apply the configuration directly to the device.
 - Upload a SchurVINS release package, start and stop VIO, and view the SHA-256 of the current configuration.
-- Optionally publish stereo JPEG images while VIO runs; quality defaults to 49 and the switch is next to the start button.
+- Share ROS 2 pose, stereo JPEG and serial MAVLink settings between manual VIO and boot.
 - View the live ROS 2 3D trajectory, stereo images, tracking status, and device CPU usage on the VIO page.
 - Start a [simulated stereo event preview](#simulated-stereo-event-preview) at 50 fps, check light phase lock, or save the profile for startup.
 
@@ -110,30 +110,46 @@ The configurator subscribes directly on the computer; the device and computer mu
 and be able to discover each other. The browser receives trajectories over a local WebSocket, without
 connecting directly to ROS 2. CPU usage is read from the device's `/proc/stat` and updated once per second.
 
-When starting VIO, the configurator obtains both addresses from the current SSH connection,
+When ROS 2 VIO messages are enabled, the configurator obtains both addresses from the current SSH connection,
 configures unicast DDS discovery, and forwards the host's `ROS_DOMAIN_ID` (default 0) to the device.
 No fixed IP or extra address entry is needed. The host defaults to Cyclone DDS and preserves explicit
 `RMW_IMPLEMENTATION` and `CYCLONEDDS_URI` settings. VIO continues after closing the browser;
 after reboot, the device uses its saved startup settings.
 
 Use Settings to select UVC, VIO, or None for the next boot. UVC defaults
-to 640×400 at 40 fps and uses the right sensor as the sync master. VIO can publish poses alone or poses with both JPEG camera images.
+to 640×400 at 40 fps and uses the right sensor as the sync master.
 The Settings page can reboot the connected device and automatically reconnect.
 To free the cameras for preview, recording, or manual VIO, stop the current UVC
 session from the same page and wait for the USB network to reconnect.
 
-The configurator passes `SCHUR_PREDICTION=0` to SchurVINS so that ROS 2 publishes poses at the visual
-correction rate only (approximately 20 Hz). Every received ROS 2 pose is written with its original timestamp
+Choose outputs on the VIO page. Save VIO Configuration writes them to the device without starting VIO.
+Start VIO also saves before launching. Select VIO in Settings → Startup to run it at boot.
+Both starts read `/mnt/data/tide-configurator/startup.conf`, including existing boot output settings.
+An unconfigured device sends only ROS 2 poses and tracking status.
+
+Stereo devices require updated copies of `/etc/init.d/S99z_tidesense_startup` and `/usr/bin/start-vio.sh`.
+Both the manual `start-vio` command and the boot `start` command use the same launcher.
+
+- Turning off ROS 2 VIO messages also clears and disables stereo images. The live trajectory and image previews require ROS 2.
+- Serial MAVLink can run alone or alongside ROS 2. Deploy SchurVINS with `output_frame` support before selecting FRD or FLU.
+- ROS 2 and MAVLink share one mounting rotation and output frame. Choose FRD (forward, right, down, recommended for PX4) or FLU (forward, left, up). ROS 2 uses `odom_frd` or `odom_flu` respectively. Local X follows the horizontal projection of the first valid vehicle heading and stays fixed. The configurator preserves `/mnt/data/tide-configurator/mavlink.yaml`.
+- Enter mount angles in vehicle FRD for both output conventions. Changing the output frame flips the Y and Z axes in the diagram while keeping the stereo camera direction and mounting angles fixed. The form initially selects FLU for unconfigured devices. Choose a preset or enter all three angles before saving or starting manually.
+- Saving or starting VIO writes the mounting angles and output frame to the device for future starts. The browser keeps pending edits to these fields per device across reloads and discards them if the device settings for either field change.
+- Connect U10 (`/dev/ttyS1`) and match the baud rate and system ID to PX4. Choose a mounting preset or enter the
+  stereo camera's FRD orientation relative to the vehicle FRD frame in roll, pitch and yaw degrees.
+  Use `[0, 0, 0]` for upright forward and `[0, -90, 0]` for downward with the top of the image facing forward.
+
+With `SCHUR_PREDICTION=0`, both outputs use the visual correction rate (approximately 20 Hz).
+MAVLink 2 `ODOMETRY` velocity fields are NaN. Every received ROS 2 pose is written with its original timestamp
 to `data/vio-trajectories/<session-id>.jsonl` on the computer, with no point limit. The VIO page can download
 the full record for the current session. The browser draws the trajectory incrementally in chunks, retaining
 all received points, and displays position XYZ in meters and Roll/Pitch/Yaw in degrees, converted from the
-quaternion using the ZYX Euler convention. The device's `poses.csv` retains the estimator's visual correction
+quaternion using the ZYX Euler convention. On manual starts, the device's `poses.csv` retains the estimator's visual correction
 poses; the computer's JSONL file records the ROS 2 messages actually received.
 
-The "send stereo images" switch next to the VIO start button is enabled by default.
-When enabled, the configurator passes `SCHUR_JPEG_QUALITY=49` to the device and publishes
+When ROS 2 stereo images are enabled, the configurator passes `SCHUR_JPEG_QUALITY=49` to the device and publishes
 `/tidesense/cam0/image_raw/compressed` and `/tidesense/cam1/image_raw/compressed` as JPEG
-`CompressedImage` messages. When disabled, only poses and tracking state are published.
+`CompressedImage` messages.
 The default is 49 rather than 50 because the SG2002 encoder reserves 50 for a custom quantization table.
 JPEG publishing has no rate limiter or drop queue, so a slow subscriber backpressures capture and VIO.
 
