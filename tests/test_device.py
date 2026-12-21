@@ -37,6 +37,7 @@ def test_ssh_exec_reply_has_a_deadline(tmp_path, monkeypatch):
     ('matching', False, 22),
     ('matching', True, 2222),
     ('changed', False, 22),
+    ('forgotten', True, 22),
 ])
 def test_connect_uses_user_known_hosts(tmp_path, monkeypatch, cached, hashed, port):
     monkeypatch.setenv('HOME', str(tmp_path / 'home'))
@@ -74,6 +75,10 @@ def test_connect_uses_user_known_hosts(tmp_path, monkeypatch, cached, hashed, po
 
     monkeypatch.setattr(paramiko.SSHClient, 'connect', connect_over_socket)
     device = Device(workspace)
+    if cached == 'forgotten':
+        assert device.forget_host_key(host, port)
+        before = known_hosts.read_bytes() + b'# shared with OpenSSH'
+        known_hosts.write_bytes(before)
     device.execute = MagicMock(side_effect=[
         'test-kernel', 'aarch64', '/dev/root 100 10 90 10% /mnt/data',
     ])
@@ -89,6 +94,10 @@ def test_connect_uses_user_known_hosts(tmp_path, monkeypatch, cached, hashed, po
             assert saved.check(lookup, key)
             if cached:
                 assert saved.check('other.example', old_key)
+                if cached == 'forgotten':
+                    assert known_hosts.read_bytes().startswith(before + b'\n')
+                else:
+                    assert known_hosts.read_bytes() == before
             else:
                 assert known_hosts.parent.stat().st_mode & 0o777 == 0o700
         assert old_key.get_base64() in (workspace / 'known_hosts').read_text()
@@ -98,6 +107,31 @@ def test_connect_uses_user_known_hosts(tmp_path, monkeypatch, cached, hashed, po
         server.close()
         client_socket.close()
         server_socket.close()
+
+
+@pytest.mark.parametrize('port', [22, 2222])
+def test_forget_host_key_preserves_other_hosts_and_ports(tmp_path, monkeypatch, port):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    path = tmp_path / '.ssh' / 'known_hosts'
+    device = Device(tmp_path)
+    host = 'device.example'
+    assert not device.forget_host_key(host, port)
+    assert not path.exists()
+    path.parent.mkdir()
+    target, other = host, f'[{host}]:2222'
+    if port != 22:
+        target, other = other, target
+    key = paramiko.ECDSAKey.generate()
+    entry = f'{key.get_name()} {key.get_base64()}'
+    untouched = (f'# {target} is a comment\r\n@revoked {target} {entry}\n'
+                 f'{other} {entry}\n{paramiko.HostKeys.hash_host(other)} {entry}\n')
+    path.write_bytes((untouched + f'{target} {entry}\n{paramiko.HostKeys.hash_host(target)} {entry}\n'
+                      f'  alias,{target},second\t{entry} comment\r\n').encode())
+    path.chmod(0o600)
+    assert device.forget_host_key(host, port)
+    assert path.read_bytes() == (untouched + f'  alias,second\t{entry} comment\r\n').encode()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not device.forget_host_key(host, port)
 
 
 @pytest.mark.parametrize('board_id', ['tidesense', 'tidesense_nano'])

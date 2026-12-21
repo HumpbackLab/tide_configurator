@@ -13,6 +13,7 @@ import {
   FileText,
   FolderOpen,
   Grid2X2,
+  KeyRound,
   Languages,
   LoaderCircle,
   Maximize2,
@@ -557,6 +558,7 @@ function App({ onSwitchLanguage }: { onSwitchLanguage: () => void }) {
   const deviceReconnecting = online && state.device_reconnecting === true;
   const [tab, setTab] = useState<(typeof tabs)[number][0]>("calibration");
   const [connectOpen, setConnectOpen] = useState(false);
+  const [hostKeyNotice, setHostKeyNotice] = useState<MessageKey | null>(null);
   const [boards, setBoards] = useState<Board[]>([]);
   const [board, setBoard] = useState("tidesense");
   const selectedBoard = boards.find((item) => item.id === board);
@@ -792,6 +794,19 @@ function App({ onSwitchLanguage }: { onSwitchLanguage: () => void }) {
       setBusy("");
     }
   }
+  function changeHost(address: string) {
+    setHost(address);
+    setHostKeyNotice(null);
+    setError("");
+  }
+  function forgetHostKey() {
+    if (!window.confirm(tr("删除本机保存的 {0} 的 SSH 指纹？仅在确认设备已刷机或更换后继续。下次连接将信任新指纹。", host))) return;
+    setHostKeyNotice(null);
+    action("forget-host-key", async () => {
+      const { removed } = await api("/device/forget-host-key", { host });
+      setHostKeyNotice(removed ? "旧指纹已删除，请重新连接设备。" : "本机未保存此地址的 SSH 指纹。");
+    });
+  }
   function uploadVio(file: File): Promise<void> {
     return new Promise((resolve, reject) => {
       const request = new XMLHttpRequest();
@@ -949,11 +964,12 @@ function App({ onSwitchLanguage }: { onSwitchLanguage: () => void }) {
             !online || deviceReconnecting || !!busy ||
             recordingBusy || transferRunning || samplingImu
           }
-          onClick={() =>
-            connected
-              ? action("disconnect", () => api("/device/disconnect"))
-              : setConnectOpen(true)
-          }
+          onClick={() => {
+            if (connected) return action("disconnect", () => api("/device/disconnect"));
+            setHostKeyNotice(null);
+            setError("");
+            setConnectOpen(true);
+          }}
         >
           {busy === "disconnect" ? (
             <LoaderCircle className="spin" size={16} />
@@ -1906,6 +1922,7 @@ function App({ onSwitchLanguage }: { onSwitchLanguage: () => void }) {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                setHostKeyNotice(null);
                 action("connect", async () => {
                   await api("/device/connect", { board, host, username, password });
                   setPassword("");
@@ -1915,25 +1932,35 @@ function App({ onSwitchLanguage }: { onSwitchLanguage: () => void }) {
             >
               <label className="field">
                 <span>{tr("板型")}</span>
-                <select value={board} onChange={(event) => {
+                <select value={board} disabled={!!busy} onChange={(event) => {
                   const selected = boards.find((item) => item.id === event.target.value);
                   setBoard(event.target.value);
-                  if (selected) setHost(selected.default_host);
+                  if (selected) changeHost(selected.default_host);
                 }}>
                   {boards.map((item) => <option key={item.id} value={item.id}>{item.model}</option>)}
                 </select>
               </label>
-              <label className="field">
-                <span>{tr("设备地址")}</span>
+              <div className="field">
+                <div className="host-field-heading">
+                  <label className="field-label" htmlFor="device-host">{tr("设备地址")}</label>
+                  <button type="button" className="text-link" onClick={forgetHostKey}
+                    disabled={!!busy || connected || !host.trim()}>
+                    <KeyRound size={14} />
+                    {tr("删除旧指纹")}
+                  </button>
+                </div>
                 <input
+                  id="device-host"
                   autoFocus
                   value={host}
-                  onChange={(e) => setHost(e.target.value)}
+                  disabled={!!busy}
+                  onChange={(e) => changeHost(e.target.value)}
                   placeholder="192.168.123.99"
                   required
                   autoComplete="off"
                 />
-              </label>
+                {hostKeyNotice && <small role="status">{tr(hostKeyNotice)}</small>}
+              </div>
               <label className="field">
                 <span>{tr("用户名")}</span>
                 <input

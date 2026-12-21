@@ -1369,6 +1369,8 @@ h1 {
 .modal {
   width: 420px;
   max-width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
   background: white;
   box-shadow: 0 10px 40px #0002;
   padding: 26px;
@@ -1395,6 +1397,21 @@ h1 {
 }
 .modal .field {
   margin-bottom: 17px;
+}
+.host-field-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.host-field-heading .text-link:not(:disabled) {
+  color: var(--blue);
+}
+.host-field-heading .text-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.modal .field > small[role="status"] {
+  color: var(--ink);
+  font-size: 11px;
 }
 .modal-actions {
   display: flex;

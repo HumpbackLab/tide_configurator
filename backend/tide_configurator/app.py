@@ -18,6 +18,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from paramiko import BadHostKeyException
 from pydantic import BaseModel, Field, SecretStr, StrictBool, model_validator
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -36,10 +37,13 @@ from .ros import RosTelemetry
 CONNECTION_TIMEOUT = 4
 
 
-class Connect(BaseModel):
-    board: str = Field(default='tidesense', pattern=r'^[a-z][a-z0-9_]*$')
+class DeviceAddress(BaseModel):
     host: str = Field(min_length=1, max_length=253, pattern=r'^[a-zA-Z0-9_.:\-]+$')
     port: int = Field(default=22, ge=1, le=65535)
+
+
+class Connect(DeviceAddress):
+    board: str = Field(default='tidesense', pattern=r'^[a-z][a-z0-9_]*$')
     username: str = Field(default='root', min_length=1, max_length=64)
     password: SecretStr = SecretStr('')
 
@@ -622,8 +626,17 @@ def create_app(workspace=None):
                 await refresh_device_vio(service)
                 service.cpu_poller = asyncio.create_task(service.poll_cpu())
                 return info
+            except BadHostKeyException as exc:
+                raise HTTPException(409, f'SSH 指纹已更改，请核实设备身份。新指纹：{exc.key.fingerprint}') from exc
             except paramiko_error_types() as exc:
                 raise HTTPException(400, f'SSH 连接失败：{type(exc).__name__}') from exc
+
+    @app.post('/api/device/forget-host-key')
+    async def forget_host_key(body: DeviceAddress, request: Request):
+        service = request.app.state.console
+        async with service.operation:
+            removed = await asyncio.to_thread(service.device.forget_host_key, body.host, body.port)
+            return {'removed': removed}
 
     @app.post('/api/device/disconnect')
     async def disconnect(request: Request):

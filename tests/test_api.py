@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 
 from fastapi.testclient import TestClient
+import paramiko
 import pytest
 import yaml
 
@@ -49,6 +50,33 @@ def test_local_origin_and_screen_target(tmp_path):
         assert 'guidance' not in response.json()
         with client.websocket_connect('/api/events') as socket:
             assert socket.receive_json()['captures'] == []
+
+
+def test_host_key_change_requires_explicit_removal(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    path = tmp_path / '.ssh' / 'known_hosts'
+    path.parent.mkdir()
+    host = '192.168.123.99'
+    old, new = paramiko.ECDSAKey.generate(), paramiko.ECDSAKey.generate()
+    original = f'{host} {old.get_name()} {old.get_base64()}\n'
+    path.write_text(original)
+    endpoint = '/api/device/forget-host-key'
+    with TestClient(create_app(tmp_path / 'workspace')) as client:
+        device = client.app.state.console.device
+        device.connect = MagicMock(side_effect=paramiko.BadHostKeyException(host, new, old))
+        response = client.post('/api/device/connect', json={'host': host})
+        assert response.status_code == 409
+        assert new.fingerprint in response.json()['detail']
+        assert client.post(endpoint, json={'host': '*'}).status_code == 422
+        assert client.post(endpoint, json={'host': host}, headers={'Origin': 'https://example.com'}).status_code == 403
+        device.info = {'connected': True}
+        assert client.post(endpoint, json={'host': host}).status_code == 400
+        assert path.read_text() == original
+        device.info = {'connected': False}
+        assert client.post(endpoint, json={'host': host}).json() == {'removed': True}
+        assert path.read_text() == ''
+        assert client.post(endpoint, json={'host': host}).json() == {'removed': False}
+        device.connect.assert_called_once()
 
 
 def test_startup_settings_read_and_save_on_device(tmp_path, monkeypatch):
