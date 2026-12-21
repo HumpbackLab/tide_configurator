@@ -42,10 +42,11 @@ npm --prefix frontend run build
 `run.sh` uses `python3` from the current `PATH`. If you want a virtual environment, create and activate
 one wherever you prefer, then install the dependencies into your chosen Python environment.
 
-SSH host keys are shared with the user running the configurator through `~/.ssh/known_hosts`.
-New host keys are saved automatically; connections are rejected if a cached key differs.
-The legacy `data/known_hosts` file is no longer read. After confirming that reflashing or replacing
-the device changed its key, run `ssh-keygen -R 192.168.123.99` to remove the old entry, then reconnect.
+On first connection, TideConfigurator saves the SSH host key in `~/.ssh/known_hosts`.
+If the key changes, the connection is rejected and the new fingerprint is shown.
+After verifying that the device was reflashed or replaced, check the address in **Connect device**,
+select **Forget SSH key**, then reconnect manually. This also removes the command-line SSH
+entry for that address and port.
 
 On startup, the interface uses the browser’s preferred language. Chinese locales use Simplified Chinese. All other locales, including unknown ones, use English. Select **中文** or **English** in the upper right to switch languages while keeping your connection and form entries. Reloading the page restores the browser language preference.
 

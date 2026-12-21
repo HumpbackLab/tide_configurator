@@ -1,5 +1,4 @@
 """SSH transport to the recorder's Unix socket; credentials stay in memory."""
-import base64
 import errno
 import hashlib
 import json
@@ -12,6 +11,7 @@ import socket
 from contextlib import contextmanager
 from dataclasses import replace
 import stat
+import tempfile
 import threading
 import time
 import uuid
@@ -24,6 +24,53 @@ from .vio import validate_package
 
 ROOT = Path(__file__).resolve().parents[2]
 STARTUP_SCRIPT = '/etc/init.d/S99z_tidesense_startup'
+
+
+def _host_name(host, port):
+    return host if port == 22 else f'[{host}]:{port}'
+
+
+def _matches_host(name, lookup):
+    if name.startswith(b'|1|'):
+        try:
+            return paramiko.HostKeys.hash_host(lookup, name.decode('ascii')).encode() == name
+        except (ValueError, AssertionError):
+            return False  # Leave malformed hashes untouched.
+    return name == lookup.encode()
+
+
+def _remove_host_keys(path, lookup):
+    # Preserve comments, aliases, marked entries and key types unknown to Paramiko.
+    try:
+        original = path.read_bytes()
+    except FileNotFoundError:
+        return False
+    output = []
+    for line in original.splitlines(keepends=True):
+        fields = line.split(None, 2)
+        if len(fields) == 3 and not fields[0].startswith((b'#', b'@')):
+            names = fields[0].split(b',')
+            keep = [name for name in names if not _matches_host(name, lookup)]
+            if not keep:
+                continue
+            if keep != names:
+                line = line.replace(fields[0], b','.join(keep), 1)
+        output.append(line)
+    updated = b''.join(output)
+    if updated == original:
+        return False
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(temp.name)
+    try:
+        with temp:
+            temp.write(updated)
+        temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+        if path.read_bytes() != original:
+            raise RuntimeError('SSH 指纹文件已更改，请重试')
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
 
 
 def unpack_pose_config(settings):
@@ -706,6 +753,13 @@ class Device:
             self.info = {**self.info, 'nano': status, 'free_bytes': self._recording_free_bytes(self.board)}
             return status
 
+    def forget_host_key(self, host, port):
+        with self.lock:
+            if self.client or self.info.get('connected'):
+                raise RuntimeError('请先断开当前设备')
+            path = (Path.home() / '.ssh' / 'known_hosts').resolve()
+            return _remove_host_keys(path, _host_name(host, port))
+
     def connect(self, host, port, username, password, board_id='tidesense'):
         with self.lock:
             if self.client:
@@ -715,13 +769,22 @@ class Device:
             known_hosts = Path.home() / '.ssh' / 'known_hosts'
             known_hosts.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if known_hosts.exists():
-                client.load_host_keys(str(known_hosts))
+                # Read existing entries without letting AutoAddPolicy rewrite the shared file.
+                client.load_system_host_keys(str(known_hosts))
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             try:
                 client.connect(host, port=port, username=username, password=password or None,
                                timeout=8, banner_timeout=8, auth_timeout=8,
                                look_for_keys=not bool(password), allow_agent=not bool(password))
-                client.save_host_keys(str(known_hosts))
+                key = client.get_transport().get_remote_server_key()
+                if client.get_host_keys():
+                    # Only the newly accepted key is in the writable key set.
+                    with known_hosts.open('a+b') as entries:
+                        if entries.tell():
+                            entries.seek(-1, os.SEEK_END)
+                            if entries.read(1) != b'\n':
+                                entries.write(b'\n')
+                        entries.write(f'{_host_name(host, port)} {key.get_name()} {key.get_base64()}\n'.encode())
                 self.client = client
                 kernel = self.execute(['uname', '-r'])
                 architecture = self.execute(['uname', '-m'])
@@ -729,11 +792,10 @@ class Device:
                     raise RuntimeError(f'板型 {board.id} 需要 {board.architecture}，设备报告 {architecture}')
                 free_bytes = self._recording_free_bytes(board)
                 nano = self._nano_status(board) if board.id == 'tidesense_nano' else None
-                key = client.get_transport().get_remote_server_key()
                 info = dict(connected=True, host=host, port=port, username=username,
                             board=board.id, model=board.model, architecture=architecture, kernel=kernel,
                             camera_count=board.camera_count, free_bytes=free_bytes,
-                            fingerprint='SHA256:' + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip('='))
+                            fingerprint=key.fingerprint)
                 if nano is not None:
                     info['nano'] = nano
                 self.board = board
