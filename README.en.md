@@ -108,6 +108,8 @@ Raw data use about 24 MB/hour under `data/imu-allan/<run ID>/` on the computer. 
 3. Import measured IMU noise parameters, select a wide-angle or fisheye lens model, and start calibration. When it finishes, download the results or apply `schurvins.yaml` to the device.
 4. On the VIO deployment page, upload a SchurVINS release package using native ROS 2 DDS. Start VIO to view its live trajectory and CPU usage.
 
+Stereo calibration takes the per-axis median of Kalibr’s optimized bias curves at valid IMU sample times. `dataset-imu.yaml` records accelerometer (m/s²) and gyroscope (rad/s) measurement biases and the sample count. In `schurvins.yaml`, `accel_offset` and `gyro_offset` already include the correction sign and axis transforms. VIO estimates residual bias. Do not subtract these biases again at capture time. For older results without biases, rerun calibration on the original recording. Check stationary and rotating trajectories on the same device.
+
 SchurVINS uses native ROS 2 DDS by default and publishes `/tidesense/pose` and `/tidesense/tracking`.
 The configurator subscribes directly on the computer; the device and computer must use the same ROS domain
 and be able to discover each other. The browser receives trajectories over a local WebSocket, without

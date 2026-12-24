@@ -118,14 +118,11 @@ def calibrate(source, output, imu, target, lens, prepared=None):
         print('[2/4] Calibrate cameras', flush=True)
         manifest['stage'] = 'cameras'
         save_json(output / 'calibration.json', manifest)
-        if camera_count == 1:
-            runtime.solve(output, 'cameras', lens, camera_count=1)
-        else:
-            runtime.solve(output, 'cameras', lens)
+        runtime.solve(output, 'cameras', lens, camera_count=camera_count)
         print('[3/4] Calibrate camera–IMU with scale-misalignment', flush=True)
         manifest['stage'] = 'imucam'
         save_json(output / 'calibration.json', manifest)
-        runtime.solve(output, 'imucam', lens)
+        runtime.solve(output, 'imucam', lens, camera_count=camera_count)
         print('[4/4] Export VIO configuration and summarize results', flush=True)
         manifest['stage'] = 'summary'
         save_json(output / 'calibration.json', manifest)
