@@ -131,7 +131,7 @@ class ImportCapture(BaseModel):
 
 class Calibrate(BaseModel):
     capture_id: str
-    lens: str = Field(default='wide', pattern='^(wide|fisheye)$')
+    lens: str = Field(default='fisheye', pattern='^(wide|fisheye)$')
     noise: str = Field(min_length=1, max_length=20000)
     board_width_mm: float = Field(gt=0, le=10000, allow_inf_nan=False)
 

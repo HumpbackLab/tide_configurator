@@ -619,7 +619,7 @@ function App({ onSwitchLanguage }: { onSwitchLanguage: () => void }) {
   const [startupBusy, setStartupBusy] = useState(false);
   const [rebootedHost, setRebootedHost] = useState("");
   const [error, setError] = useState("");
-  const [lens, setLens] = useState("wide");
+  const [lens, setLens] = useState("fisheye");
   const [resolution, setResolution] = useState("");
   const [captureProfile, setCaptureProfile] = useState<{
     default_mode: [number, number];
