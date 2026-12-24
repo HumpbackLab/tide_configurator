@@ -44,6 +44,12 @@ def summarize(output, lens, capture, config, shifts):
     geometry = (f'- 相机到 IMU 时间偏移：{shifts[0] * 1000:.6f} ms\n' if mono else
                 f'- 实测基线：{baseline * 1000:.4f} mm（设计值 50 mm 仅供核对）\n'
                 f'- 相机到 IMU 时间偏移：左 {shifts[0] * 1000:.6f} ms，右 {shifts[1] * 1000:.6f} ms\n')
+    if not mono:
+        offsets = {key: config['imu_params'][key] for key in ('accel_offset', 'gyro_offset')}
+        summary['imu_offsets'] = offsets
+        for key, unit in (('accel_offset', 'm/s²'), ('gyro_offset', 'rad/s')):
+            xyz = ', '.join(f'{v:.8g}' for v in offsets[key])
+            geometry += f'- `{key}`（已包含标定零偏，XYZ）：[{xyz}] {unit}\n'
     artifact = '[OpenVINS 配置](openvins-calibration.zip)' if mono else '[SchurVINS 配置](schurvins.yaml)'
     rows = '\n'.join(f'| {name} | {v["mean"]:.6g} | {v["median"]:.6g} | {v["std"]:.6g} | {v["unit"]} |'
                      for name, v in summary['residuals'].items())

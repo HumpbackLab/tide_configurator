@@ -53,7 +53,9 @@ if 'kalibr_calibrate_cameras' in args:
     (out/'dataset-camchain.yaml').write_text(yaml.safe_dump(chain))
     for name in ('dataset-results-cam.txt', 'dataset-report-cam.pdf'):
         (out/name).write_text('synthetic solver output')
-elif 'kalibr_calibrate_imu_camera' in args:
+elif any(arg.endswith('/kalibr_calibrate_imu_camera') for arg in args):
+    assert '/kalibr_bias.py' in args
+    assert any(arg.endswith('kalibr_bias.py:/kalibr_bias.py:ro') for arg in args)
     assert args[args.index('--imu-models')+1] == 'scale-misalignment'
     if os.environ.get('FAIL_STAGE') == 'imucam':
         print('intentional IMU solver failure', flush=True)
@@ -69,6 +71,9 @@ elif 'kalibr_calibrate_imu_camera' in args:
     imu = yaml.safe_load((out/'imu.yaml').read_text())
     imu.update(model='scale-misalignment', accelerometers={'M': np.eye(3).tolist()},
                gyroscopes={'M': np.eye(3).tolist(), 'C_gyro_i': np.eye(3).tolist(), 'A': np.zeros((3,3)).tolist()})
+    if not os.environ.get('OMIT_BIAS'):
+        imu['accelerometers']['bias'] = [.54, -.12, -1.76]
+        imu['gyroscopes']['bias'] = [-.004, .013, -.015]
     (out/'dataset-imu.yaml').write_text(yaml.safe_dump({'imu0': imu}))
     (out/'dataset-results-imucam.txt').write_text(
         'Normalized Residuals\nReprojection error (cam0): mean 100, median 100, std: 100\n'
@@ -141,6 +146,10 @@ class PipelineTest(unittest.TestCase):
                 self.assertIn('标定质量待复核', (self.output / 'report.md').read_text())
                 config = yaml.safe_load((self.output / 'schurvins.yaml').read_text())
                 self.assertEqual(config['imu_params']['imu_rate'], 200)
+                for key, expected in (('accel_offset', [-.54, .12, 1.76]), ('gyro_offset', [.004, -.013, .015])):
+                    self.assertEqual(config['imu_params'][key], expected)
+                    self.assertEqual(summary['imu_offsets'][key], expected)
+                    self.assertIn(key, (self.output / 'report.md').read_text())
                 self.assertTrue(all(cam['camera']['distortion']['type'] == distortion for cam in config['cameras']))
                 self.assertEqual(list(self.output.rglob('*.bag')), [self.output / 'dataset.bag'])
                 for stage in ('cameras', 'imucam'):
@@ -225,6 +234,14 @@ class PipelineTest(unittest.TestCase):
         self.imu.write_text(self.imu.read_text().replace('null', '0.002'))
         self.assertNotEqual(self.run_pipeline().returncode, 0)
         self.assertFalse(self.output.exists())
+
+    def test_missing_stereo_bias_fails_without_exporting_zero_offsets(self):
+        process = self.run_pipeline(OMIT_BIAS='1')
+        self.assertNotEqual(process.returncode, 0)
+        self.assertFalse((self.output / 'COMPLETE').exists())
+        self.assertFalse((self.output / 'schurvins.yaml').exists())
+        state = json.loads((self.output / 'calibration.json').read_text())
+        self.assertIn('accelerometers.bias', state['error'])
 
     def test_lens_mismatch_in_results_refused(self):
         process = self.run_pipeline(WRONG_LENS='1')

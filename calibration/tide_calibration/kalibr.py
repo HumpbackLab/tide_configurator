@@ -38,14 +38,24 @@ class Runtime:
                    '--env', 'OMP_NUM_THREADS=2', '--env', 'OPENBLAS_NUM_THREADS=1',
                    '--volume', f'{output}:/output:rw',
                    '--volume', f'{output / "dataset.bag"}:/output/dataset.bag:ro',
-                   '--workdir', '/output', self.image, 'xvfb-run', '-a', 'rosrun', 'kalibr']
+                   '--workdir', '/output']
+        stereo_imu = stage == 'imucam' and camera_count == 2
+        if stereo_imu:
+            wrapper = Path(__file__).resolve().with_name('kalibr_bias.py')
+            command += ['--volume', f'{wrapper}:/kalibr_bias.py:ro']
+        command += [self.image, 'xvfb-run', '-a']
         if stage == 'cameras':
-            command += ['kalibr_calibrate_cameras', '--bag', '/output/dataset.bag',
+            command += ['rosrun', 'kalibr', 'kalibr_calibrate_cameras', '--bag', '/output/dataset.bag',
                         '--target', '/output/target.yaml', '--topics',
                         *(f'/cam{i}/image_raw' for i in range(camera_count)),
                         '--models', *([LENSES[lens]] * camera_count), '--dont-show-report']
         elif stage == 'imucam':
-            command += ['kalibr_calibrate_imu_camera', '--bag', '/output/dataset.bag',
+            if stereo_imu:
+                command += ['python3', '/kalibr_bias.py',
+                            '/catkin_ws/src/kalibr/aslam_offline_calibration/kalibr/python/kalibr_calibrate_imu_camera']
+            else:
+                command += ['rosrun', 'kalibr', 'kalibr_calibrate_imu_camera']
+            command += ['--bag', '/output/dataset.bag',
                         '--cams', '/output/dataset-camchain.yaml', '--imu', '/output/imu.yaml',
                         '--target', '/output/target.yaml', '--imu-models', 'scale-misalignment',
                         '--max-iter', '30', '--dont-show-report']

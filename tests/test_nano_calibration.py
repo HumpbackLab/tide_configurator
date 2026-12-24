@@ -81,7 +81,7 @@ def test_mono_pipeline_emits_one_camera_bag_and_openvins_zip(tmp_path, monkeypat
     monkeypatch.setattr('tide_calibration.kalibr.Runtime.preflight', lambda self: None)
     output = tmp_path / 'result'
     result = calibrate(source, output, noise, target, 'wide', tmp_path / 'prepared')
-    assert solve_calls == [('cameras', 1), ('imucam', 2)]
+    assert solve_calls == [('cameras', 1), ('imucam', 1)]
     assert result['status'] == 'complete' and (output / 'COMPLETE').exists()
     assert 'baseline_m' not in result
     with Reader(output / 'dataset.bag') as bag:

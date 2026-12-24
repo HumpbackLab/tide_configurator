@@ -24,8 +24,8 @@ def fixture():
     chain['cam1']['T_cn_cnm1'] = (np.array(chain['cam1']['T_cam_imu']) @
                                  np.linalg.inv(chain['cam0']['T_cam_imu'])).tolist()
     imu = dict(update_rate=199.52, model='scale-misalignment',
-               accelerometers={'M': np.eye(3).tolist()},
-               gyroscopes={'M': np.eye(3).tolist(), 'C_gyro_i': np.eye(3).tolist(),
+               accelerometers={'M': np.eye(3).tolist(), 'bias': [0.]*3},
+               gyroscopes={'M': np.eye(3).tolist(), 'bias': [0.]*3, 'C_gyro_i': np.eye(3).tolist(),
                            'A': np.zeros((3, 3)).tolist()},
                gyroscope_noise_density=.001, accelerometer_noise_density=.002,
                gyroscope_random_walk=.00001, accelerometer_random_walk=.00002)
@@ -92,6 +92,19 @@ class ExportTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 convert(chain, bad)
 
+    def test_missing_or_invalid_bias_rejected(self):
+        chain, document = fixture()
+        for sensor in ('accelerometers', 'gyroscopes'):
+            for value in (None, [1, 2], [0, 1, float('inf')], [0, float('nan'), 0],
+                          [True, 1, 0], ['1', 2, 3]):
+                invalid = copy.deepcopy(document)
+                if value is None:
+                    del invalid['imu0'][sensor]['bias']
+                else:
+                    invalid['imu0'][sensor]['bias'] = value
+                with self.subTest(sensor=sensor, value=value), self.assertRaisesRegex(ValueError, 'bias'):
+                    convert(chain, invalid)
+
     def test_full_intrinsic_forward_inverse(self):
         chain, document = fixture()
         imu = document['imu0']
@@ -100,23 +113,32 @@ class ExportTest(unittest.TestCase):
         angle = .12
         c = np.array([[np.cos(angle),-np.sin(angle),0],[np.sin(angle),np.cos(angle),0],[0,0,1.]])
         a = np.array([[.001,.002,0],[0,-.003,.001],[.002,0,.001]])
-        imu.update(model='scale-misalignment', accelerometers={'M':ma.tolist()},
-                   gyroscopes={'M':mw.tolist(),'C_gyro_i':c.tolist(),'A':a.tolist()})
+        accel_bias = np.array([.54, -.12, -1.76])
+        gyro_bias = np.array([-.004, .013, -.015])
+        imu['accelerometers'].update(M=ma.tolist(), bias=accel_bias.tolist())
+        imu['gyroscopes'].update(M=mw.tolist(), C_gyro_i=c.tolist(), A=a.tolist(), bias=gyro_bias.tolist())
         result, _ = convert(chain, document)
         p = result['imu_params']
         self.assertEqual(p['input_domain'], 'raw_si')
         rng = np.random.default_rng(42)
         acceleration, omega = rng.normal(size=(2,100,3))
-        measured_a = acceleration @ ma.T
-        measured_w = omega @ c.T @ mw.T + acceleration @ c.T @ a.T
-        recovered_a = measured_a @ np.asarray(p['accel_inverse_matrix']).T
-        recovered_w = measured_w @ np.asarray(p['gyro_inverse_matrix']).T + recovered_a @ np.asarray(p['gyro_accel_matrix']).T
+        measured_a = acceleration @ ma.T + accel_bias
+        measured_w = omega @ c.T @ mw.T + acceleration @ c.T @ a.T + gyro_bias
+
+        def apply(raw_accel, raw_gyro):
+            corrected_a = raw_accel @ np.asarray(p['accel_inverse_matrix']).T + p['accel_offset']
+            corrected_w = (raw_gyro @ np.asarray(p['gyro_inverse_matrix']).T
+                           + corrected_a @ np.asarray(p['gyro_accel_matrix']).T + p['gyro_offset'])
+            return corrected_a, corrected_w
+
+        recovered_a, recovered_w = apply(measured_a, measured_w)
         np.testing.assert_allclose(recovered_a, acceleration, atol=1e-12)
         np.testing.assert_allclose(recovered_w, omega, atol=1e-12)
+        self.assertEqual(result['imu_initialization']['acc_bias'], [0.]*3)
+        self.assertEqual(result['imu_initialization']['omega_bias'], [0.]*3)
         # A new session's bias remains in the corrected coordinates for VIO to estimate.
         ba, bg = np.array([.1,-.2,.3]), np.array([.01,.02,-.01])
-        biased_a = (measured_a+ba) @ np.asarray(p['accel_inverse_matrix']).T
-        biased_w = (measured_w+bg) @ np.asarray(p['gyro_inverse_matrix']).T + biased_a @ np.asarray(p['gyro_accel_matrix']).T
+        biased_a, biased_w = apply(measured_a + ba, measured_w + bg)
         expected_ba = np.linalg.solve(ma,ba)
         expected_bg = c.T @ np.linalg.solve(mw,bg) + np.asarray(p['gyro_accel_matrix']) @ expected_ba
         np.testing.assert_allclose(biased_a-acceleration, np.tile(expected_ba,(100,1)), atol=1e-12)

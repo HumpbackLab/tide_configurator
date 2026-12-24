@@ -10,6 +10,15 @@ def vector(value, size, name):
     return result
 
 
+def measurement_bias(imu, sensor):
+    value = imu[sensor].get('bias')
+    if value is None:
+        raise ValueError(f'Missing {sensor}.bias. Rerun stereo camera–IMU calibration with bias export.')
+    if not isinstance(value, list) or any(type(v) not in (int, float) for v in value):
+        raise ValueError(f'{sensor}.bias: expected a numeric XYZ vector')
+    return vector(value, 3, f'{sensor}.bias')
+
+
 def transform(value, name):
     result = np.asarray(value, dtype=float)
     if result.shape != (4, 4) or not np.isfinite(result).all():
@@ -115,9 +124,14 @@ def convert(chain, imu_document, *, nominal_rate=200):
     da = np.linalg.inv(ma)
     dw = c.T @ np.linalg.inv(mw)
     h = -dw @ a @ c
+    # Kalibr adds biases after the forward scale/axis transforms. The adapter
+    # feeds already corrected acceleration into h, so no second ba term in ow.
+    oa = -da @ measurement_bias(imu, 'accelerometers')
+    ow = -dw @ measurement_bias(imu, 'gyroscopes')
     parameters.update(input_domain='raw_si', accel_inverse_matrix=da.tolist(),
                       gyro_inverse_matrix=dw.tolist(), gyro_accel_matrix=h.tolist(),
-                      accel_offset=[0.0]*3, gyro_offset=[0.0]*3)
+                      accel_offset=vector(oa, 3, 'accel_offset').tolist(),
+                      gyro_offset=vector(ow, 3, 'gyro_offset').tolist())
     for source, dest in (
             ('gyroscope_noise_density', 'sigma_omega_c'),
             ('accelerometer_noise_density', 'sigma_acc_c'),
@@ -141,6 +155,6 @@ def write_config(chain, imu, output, *, nominal_rate=200):
             '# T_B_C = inverse(T_cam_imu); cam0=left, cam1=right.\n'
             '# t_imu = t_cam + shift; paired images use cam0 shift once.\n'
             '# One inverse model maps nominal raw SI to the calibrated body frame.\n'
-            '# Session biases remain residual VIO states.\n'
+            '# Offsets include median Kalibr biases. VIO estimates residual drift.\n'
             + yaml.safe_dump(result, sort_keys=False))
     return result, shifts

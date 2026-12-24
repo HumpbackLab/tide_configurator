@@ -94,6 +94,8 @@ Nano 启动时由 `S93sdcard` 将 SD 卡挂载到 `/mnt/sdcard`。TideConfigurat
 3. 导入实测 IMU 噪声参数，选择广角或鱼眼镜头并启动标定。完成后可下载结果，或将 `schurvins.yaml` 应用到设备。
 4. 在“VIO 部署”页上传原生 ROS 2 DDS 的 SchurVINS 发布包，启动 VIO 后查看实时轨迹和 CPU 占用率。
 
+双目标定从 Kalibr 优化后的零偏曲线中，按有效 IMU 采样时刻逐轴取中位数。`dataset-imu.yaml` 保存加速度计（m/s²）和陀螺仪（rad/s）的测量零偏及样本数。`schurvins.yaml` 中的 `accel_offset` 和 `gyro_offset` 已换算到校正后的坐标系并包含补偿符号。VIO 只需估计残余零偏，勿在采集端重复扣除。旧结果缺少零偏时，可用原录制重新标定。请在同一设备上复核静止和旋转时的轨迹。
+
 SchurVINS 默认使用原生 ROS 2 DDS，并发布 `/tidesense/pose` 和 `/tidesense/tracking`。配置器在电脑端直接订阅；设备和电脑需要处于可相互发现的同一 ROS domain。浏览器通过本地 WebSocket 接收轨迹，不直接连接 ROS 2。CPU 百分比来自设备 `/proc/stat`，每秒更新一次。
 
 双目版开启「ROS 2 VIO 消息」后，新固件通过 USB 网卡组播发现 ROS 2 节点，位姿和图像通过单播发送。设备开机启动 VIO 后，接收端加载 ROS 2 环境即可订阅，无需运行配置器或填写 DDS 对端 IP。请保持 `ROS_DOMAIN_ID` 与保存配置时一致（默认 0）。
