@@ -17,7 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='Complete tidesense_record recording directory')
     parser.add_argument('--imu', type=Path, required=True, help='Measured IMU noise/rate YAML; topic is set automatically')
-    parser.add_argument('--lens', choices=LENSES, default='wide', help='wide: pinhole-radtan; fisheye: pinhole-equi')
+    parser.add_argument('--lens', choices=LENSES, default='fisheye', help='wide: pinhole-radtan; fisheye: pinhole-equi (default)')
     parser.add_argument('--target', type=Path, default=HERE / 'targets/aprilgrid.yaml')
     parser.add_argument('--prepared', type=Path, help='Reusable validated bag cache directory')
     parser.add_argument('--output', type=Path, help='New result directory; existing results are never reused')
